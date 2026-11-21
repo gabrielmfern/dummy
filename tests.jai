@@ -1,0 +1,153 @@
+#import "Basic";
+#import "Process";
+#import "Thread";
+#import "Socket";
+#import,file "./dummy.jai";
+
+server_proc :: (thread: *Thread) -> s64 {
+    while true {
+        client                  := accept((cast(*Socket) thread.data).*);
+        message, ok, reply_with := receive_request(client);
+        if !ok {
+            assert(send_error(client, reply_with), "Cuold not send reply to failed reception of message.");
+        } else {
+            message_to_send: Http_Message_To_Send;
+            init_message_as_response(*message_to_send, .OK);
+            write_message_body(*message_to_send, "hey, dude!!! this was sent over the worst protocol ever!!");
+            assert(send_message(client, *message_to_send), "Could not send response.");
+        }
+    }
+    return 0;
+}
+
+connect_to_server :: () -> Socket {
+    s := socket(AF_INET, .STREAM, .TCP);
+    address: sockaddr_in;
+    address.sin_family           = AF_INET;
+    address.sin_addr.S_un.S_addr = htonl(0x7f000001);
+    address.sin_port             = htons(3000);
+    assert(connect(s, cast(*sockaddr) *address, size_of(sockaddr_in)) == 0, "Could not connect to the server: %", get_last_socket_error());
+    timeout_ms: u32 = 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, cast(*u8) *timeout_ms, size_of(u32));
+    return s;
+}
+
+main :: () {
+    assert(socket_init(), "Could not init socket.");
+
+    server := socket(AF_INET, .STREAM, .TCP);
+    bind(server, "127.0.0.1", 3000);
+    listen(server, SOMAXCONN);
+
+    print("Server is running on port 3000.\n");
+
+    server_thread: Thread;
+    assert(thread_init(*server_thread, server_proc), "Could not start thread with the server.");
+    server_thread.data = *server;
+    thread_start(*server_thread);
+    defer thread_deinit(*server_thread);
+
+    test :: (name: string, body: Code) #expand {
+        print(">>>> RUN  %\n", name);
+        #insert body;
+        // If the body of the test ran and got here, it means the asserts succeed.
+        // If it had failed, the program would've exited.
+        print(">>>> PASS %\n", name);
+    }
+
+    test("properly responds to an httpie request", #code {
+        result, output := run_command("http", "--ignore-stdin", "-v", "GET", "http://localhost:3000",
+                                      capture_and_return_output = true, print_captured_output = true);
+        assert(result.exit_code == 0, "httpie request succeeded");
+        assert(output == "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!");
+    });
+
+    test("only supports HTTP/1.1", #code {
+        client := connect_to_server();
+        assert(send_all(client, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"));
+        response, ok := receive_response(client);
+        assert(ok && response.status_code == .HTTP_VERSION_NOT_SUPPORTED, "Expected 505 for HTTP/1.0, got %", response.status_code);
+        close_and_reset(*client);
+
+        client = connect_to_server();
+        assert(send_all(client, "GET / FOO/1.1\r\nHost: localhost\r\n\r\n"));
+        response, ok = receive_response(client);
+        assert(ok && response.status_code == .BAD_REQUEST, "Expected 400 for a version that isn't HTTP, got %", response.status_code);
+        close_and_reset(*client);
+    });
+
+    test("closes the connection after responding to Connection: close", #code {
+        client := connect_to_server();
+        assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+        response, ok := receive_response(client);
+        assert(ok && response.status_code == .OK, "Expected 200, got %", response.status_code);
+        byte: u8;
+        n := recv(client, *byte, 1, 0);
+        assert(n == 0, "Expected the server to close the connection, recv returned %", n);
+        close_and_reset(*client);
+    });
+
+    test("keeps the connection alive between requests", #code {
+        client := connect_to_server();
+        for 1..2 {
+            assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+            response, ok := receive_response(client);
+            assert(ok && response.status_code == .OK, "Request % on the same connection did not get a 200, got %", it, response.status_code);
+        }
+        close_and_reset(*client);
+    });
+
+    test("responds to pipelined requests in order", #code {
+        client := connect_to_server();
+        assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+
+        one_response := "HTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!";
+        buffer:   [1024]u8;
+        received := 0;
+        n        := 1;
+        while n > 0 && received < one_response.count * 2 {
+            n = recv(client, buffer.data + received, xx (buffer.count - received), 0);
+            if n > 0  received += n;
+        }
+        assert(to_string(buffer.data, received) == tprint("%1%1", one_response), "Expected two responses, got:\n%", to_string(buffer.data, received));
+        close_and_reset(*client);
+    });
+
+    test("rejects unknown methods with 501", #code {
+        for request: string.["get / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GETX / HTTP/1.1\r\nHost: localhost\r\n\r\n"] {
+            client := connect_to_server();
+            assert(send_all(client, request));
+            response, ok := receive_response(client);
+            assert(ok && response.status_code == .NOT_IMPLEMENTED, "Expected 501 for %, got %", request, response.status_code);
+            close_and_reset(*client);
+        }
+    });
+
+    test("rejects a request without Host with 400", #code {
+        client := connect_to_server();
+        assert(send_all(client, "GET / HTTP/1.1\r\n\r\n"));
+        response, ok := receive_response(client);
+        assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
+        close_and_reset(*client);
+    });
+
+    test("rejects conflicting Content-Length headers with 400", #code {
+        client := connect_to_server();
+        assert(send_all(client, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"));
+        response, ok := receive_response(client);
+        assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
+        close_and_reset(*client);
+    });
+
+    test("keeps serving after a client closes in the middle of a body", #code {
+        client := connect_to_server();
+        assert(send_all(client, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nhello"));
+        close_and_reset(*client);
+
+        client = connect_to_server();
+        assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+        response, ok := receive_response(client);
+        assert(ok && response.status_code == .OK, "Expected the server to still respond, got %", response.status_code);
+        close_and_reset(*client);
+    });
+}
