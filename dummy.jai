@@ -318,7 +318,40 @@ receive_body :: (s: Socket, message: *Http_Message, head: string, head_bytes_rea
         reply_with = .CONTENT_TOO_LARGE;
     }
 
-    if success && chunked {
+    status  := cast(u16) message.status_code;
+    no_body := message.kind == .REQUEST && !chunked && content_length == -1;
+    if message.kind == .RESPONSE && (status < 200 || status == 204 || status == 304)  no_body = true;
+
+    if success && no_body {
+        message.body = "";
+    } else if success && !chunked && content_length == -1 {
+        message.body = alloc_string(MAX_BODY);
+        body_count  := head_bytes_read - head.count;
+        memcpy(message.body.data, head.data + head.count, body_count);
+        closed := false;
+        while success && !closed {
+            if body_count == MAX_BODY {
+                log_error("The body exceeds the maximum % that's accepted for the body's length.", MAX_BODY);
+                success = false;
+            } else {
+                n := recv(s, message.body.data + body_count, xx (MAX_BODY - body_count), 0);
+                if n == 0 {
+                    closed = true;
+                } else if n < 0 {
+                    log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
+                    success = false;
+                } else {
+                    body_count += n;
+                }
+            }
+        }
+        if success {
+            message.body.count = body_count;
+        } else {
+            free(message.body.data);
+            message.body = "";
+        }
+    } else if success && chunked {
         pending: Pending_Bytes;
         pending.end = head_bytes_read - head.count;
         memcpy(pending.data.data, head.data + head.count, pending.end);
