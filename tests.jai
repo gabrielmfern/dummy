@@ -4,6 +4,8 @@
 #import "Socket";
 #import,file "./dummy.jai";
 
+BUILD_FLAGS :: "-output_path .build";
+
 server_proc :: (thread: *Thread) -> s64 {
     while true {
         client                  := accept((cast(*Socket) thread.data).*);
