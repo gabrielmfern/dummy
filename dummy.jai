@@ -1,11 +1,11 @@
 #import "Basic";
 #import "Socket";
-#import "Compiler";
 #import "String";
 
 Http_Request_Method :: enum {
     GET; QUERY; HEAD; POST; PUT; DELETE; CONNECT; OPTIONS; TRACE; PATCH;
 }
+// TO-DO: we currently only support ONE_ONE, support all HTTP versions
 Http_Version :: enum {
     ZERO_NINE; ONE; ONE_ONE; TWO; THREE;
 }
@@ -82,10 +82,9 @@ Http_Status_Code :: enum u16 {
 MAX_HEAD :: 16 * 1024;
 Http_Message :: struct {
     kind: enum {
-        UNITIALIZED :: 0; REQUEST; RESPONSE;
+        UNINITIALIZED :: 0; REQUEST; RESPONSE;
     };
     head_buffer: [MAX_HEAD]u8;
-    buffer:      []u8;
 
     version: Http_Version;
     headers: string;
@@ -151,12 +150,18 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
     }
     head := to_string(message.head_buffer.data, head_end + 4);
 
-    message.version = .ONE_ONE;
     head_rest := trim_left(head);
-    if begins_with_nocase(head_rest, "HTTP/1.1") {
+    version: string;
+    if begins_with(head_rest, "HTTP/") {
         message.kind = .RESPONSE;
 
-        advance(*head_rest, "HTTP/1.1".count);
+        version_end := find_index_from_left(head_rest, #char " ");
+        if version_end == -1 {
+            log_error("Could not find the end of the version in the response's start line");
+            return message, false;
+        }
+        version = slice(head_rest, 0, version_end);
+        advance(*head_rest, version_end);
         head_rest = trim_left(head_rest);
         result, success, remainder := string_to_int(head_rest, T = u16);
         if !success || !begins_with(remainder, " ") {
@@ -176,12 +181,25 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         }
 
         head_rest = trim_left(head_rest);
+        line_end   := find_index_from_left(head_rest, "\r\n");
         next_space := find_index_from_left(head_rest, " ");
-        message.path = slice(head_rest, 0, next_space);
-        advance(*head_rest, next_space);
+        if next_space == -1 || next_space > line_end {
+            message.path = slice(head_rest, 0, line_end);
+        } else {
+            message.path = slice(head_rest, 0, next_space);
+            version      = trim(slice(head_rest, next_space, line_end - next_space));
+        }
+    }
 
-        head_rest = trim_left(head_rest);
-        assert(begins_with(head_rest, "HTTP/1.1"), "Only HTTP/1.1 is supported");
+    if version == "HTTP/1.1" {
+        message.version = .ONE_ONE;
+    } else {
+        log_error("Unsupported HTTP version: %", version);
+        reply_with: Http_Status_Code = ifx begins_with(version, "HTTP/") then .HTTP_VERSION_NOT_SUPPORTED else .BAD_REQUEST;
+        if message.kind == .REQUEST && !send_error(reply_with) {
+            log_error("Could not even send the a response back to this bad request.");
+        }
+        return message, false;
     }
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
 
@@ -331,5 +349,10 @@ main :: () {
     context.socket = accept(server);
     message, ok   := receive_message(context.socket);
     assert(ok, "we should receive a message here, man");
+
+    message_to_send: Http_Message_To_Send;
+    init_message_as_response(*message_to_send, .OK);
+    write_message(*message_to_send, "hey, dude!!! this was sent over the worst protocol ever!!");
+    assert(send_message(context.socket, *message_to_send), "could not send response");
 }
 
