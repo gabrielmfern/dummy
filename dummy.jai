@@ -113,65 +113,63 @@ headers_iterator_init :: (iterator: *Headers_Iterator, message: *Http_Message) {
     iterator.head_remainder = message.headers;
 }
 headers_iterator_next :: (iterator: *Headers_Iterator) -> bool {
+    found    := false;
     line_end := find_index_from_left(iterator.head_remainder, "\r\n");
-    if line_end <= 0 then return false;
-    line                   := slice(iterator.head_remainder, 0, line_end);
-    iterator.head_remainder = advance(iterator.head_remainder, line_end + 2);
+    if line_end > 0 {
+        line                   := slice(iterator.head_remainder, 0, line_end);
+        iterator.head_remainder = advance(iterator.head_remainder, line_end + 2);
 
-    colon := find_index_from_left(line, #char ":");
-    if colon <= 0 {
-        iterator.malformed = true;
-        return false;
+        colon := find_index_from_left(line, #char ":");
+        if colon <= 0 {
+            iterator.malformed = true;
+        } else {
+            iterator.name  = slice(line, 0, colon);
+            iterator.value = trim(advance(line, colon + 1));
+            found = true;
+        }
     }
-    iterator.name  = slice(line, 0, colon);
-    iterator.value = trim(advance(line, colon + 1));
-
-    return true;
+    return found;
 }
 headers_iterator_reset :: (iterator: *Headers_Iterator) {
     iterator.head_remainder = iterator.message.headers;
     iterator.malformed      = false;
 }
-receive_message :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_Status_Code {
-    message: Http_Message;
+receive_head :: (s: Socket, message: *Http_Message) -> success: bool, head: string, head_bytes_read: int {
+    success := true;
+    head:      string;
 
-    // first we read the head of the response into a 16KB buffer on the stack
+    // first we read the head of the message into a 16KB buffer on the stack
     head_bytes_read := 0;
     head_end        := -1;
-    while head_end < 0 {
+    while success && head_end < 0 {
         n := recv(s, message.head_buffer.data + head_bytes_read, xx (message.head_buffer.count - head_bytes_read), 0);
         if n <= 0 {
             log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-            return message, false, .BAD_REQUEST;
+            success = false;
+        } else {
+            from    := max(0, head_bytes_read - 3);
+            head_bytes_read += n;
+            head_end = find_index_from_left(to_string(message.head_buffer.data, head_bytes_read), "\r\n\r\n", from);
         }
-        from    := max(0, head_bytes_read - 3);
-        head_bytes_read += n;
-        head_end = find_index_from_left(to_string(message.head_buffer.data, head_bytes_read), "\r\n\r\n", from);
     }
-    head := to_string(message.head_buffer.data, head_end + 4);
+    if success {
+        head = to_string(message.head_buffer.data, head_end + 4);
+    }
+    return success, head, head_bytes_read;
+}
+receive_request :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_Status_Code {
+    message:    Http_Message;
+    reply_with := Http_Status_Code.OK;
 
-    head_rest := trim_left(head);
-    version: string;
-    if begins_with(head_rest, "HTTP/") {
-        message.kind = .RESPONSE;
+    success, head, head_bytes_read := receive_head(s, *message);
+    if !success {
+        reply_with = .BAD_REQUEST;
+    }
 
-        version_end := find_index_from_left(head_rest, #char " ");
-        if version_end == -1 {
-            log_error("Could not find the end of the version in the response's start line");
-            return message, false, .BAD_REQUEST;
-        }
-        version = slice(head_rest, 0, version_end);
-        advance(*head_rest, version_end);
-        head_rest = trim_left(head_rest);
-        result, success, remainder := string_to_int(head_rest, T = u16);
-        if !success || !begins_with(remainder, " ") {
-            log_error("Could not parse http status code from response %", head_rest);
-            return message, false, .BAD_REQUEST;
-        }
-        message.status_code = cast(Http_Status_Code)result;
-    } else {
+    if success {
         message.kind = .REQUEST;
 
+        head_rest := trim_left(head);
         request_method_type_info := cast(*Type_Info_Enum) type_info(Http_Request_Method);
         for method_name: request_method_type_info.names {
             if begins_with_nocase(head_rest, method_name) {
@@ -180,6 +178,7 @@ receive_message :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_
             }
         }
 
+        version: string;
         head_rest = trim_left(head_rest);
         line_end   := find_index_from_left(head_rest, "\r\n");
         next_space := find_index_from_left(head_rest, " ");
@@ -189,27 +188,76 @@ receive_message :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_
             message.path = slice(head_rest, 0, next_space);
             version      = trim(slice(head_rest, next_space, line_end - next_space));
         }
+
+        if version == "HTTP/1.1" {
+            message.version = .ONE_ONE;
+        } else {
+            log_error("Unsupported HTTP version: %", version);
+            success    = false;
+            reply_with = ifx begins_with(version, "HTTP/") then .HTTP_VERSION_NOT_SUPPORTED else .BAD_REQUEST;
+        }
     }
 
-    if version == "HTTP/1.1" {
-        message.version = .ONE_ONE;
-    } else {
-        log_error("Unsupported HTTP version: %", version);
-        return message, false, ifx begins_with(version, "HTTP/") then .HTTP_VERSION_NOT_SUPPORTED else .BAD_REQUEST;
+    if success {
+        success, reply_with = receive_body(s, *message, head, head_bytes_read);
     }
+    return message, success, reply_with;
+}
+receive_response :: (s: Socket) -> Http_Message, success: bool {
+    message: Http_Message;
+
+    success, head, head_bytes_read := receive_head(s, *message);
+
+    if success {
+        message.kind = .RESPONSE;
+
+        head_rest   := trim_left(head);
+        version_end := find_index_from_left(head_rest, #char " ");
+        if version_end == -1 {
+            log_error("Could not find the end of the version in the response's start line");
+            success = false;
+        } else {
+            version := slice(head_rest, 0, version_end);
+            advance(*head_rest, version_end);
+            head_rest = trim_left(head_rest);
+            result, parsed, remainder := string_to_int(head_rest, T = u16);
+            if !parsed || !begins_with(remainder, " ") {
+                log_error("Could not parse http status code from response %", head_rest);
+                success = false;
+            } else if version != "HTTP/1.1" {
+                log_error("Unsupported HTTP version: %", version);
+                success = false;
+            } else {
+                message.status_code = cast(Http_Status_Code)result;
+                message.version     = .ONE_ONE;
+            }
+        }
+    }
+
+    if success {
+        success = receive_body(s, *message, head, head_bytes_read);
+    }
+    return message, success;
+}
+receive_body :: (s: Socket, message: *Http_Message, head: string, head_bytes_read: int) -> success: bool, reply_with: Http_Status_Code {
+    success    := true;
+    reply_with := Http_Status_Code.OK;
+
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
 
-    content_length:        s64              = -1;
-    had_transfer_encoding: bool             = false;
+    content_length:        s64  = -1;
+    had_transfer_encoding: bool = false;
     headers_iterator:      Headers_Iterator;
-    headers_iterator_init(*headers_iterator, *message);
+    headers_iterator_init(*headers_iterator, message);
     while headers_iterator_next(*headers_iterator) {
         if equal_nocase(headers_iterator.name, "Content-Length") {
             result, ok, remainder := string_to_int(headers_iterator.value, T = s64);
             if !ok || remainder || headers_iterator.value[0] < #char "0" || headers_iterator.value[0] > #char "9" {
-                return message, false, .BAD_REQUEST;
+                success    = false;
+                reply_with = .BAD_REQUEST;
+            } else {
+                content_length = result;
             }
-            content_length = result;
             break;
         } else if equal_nocase(headers_iterator.name, "Transfer-Encoding") {
             had_transfer_encoding = true;
@@ -217,34 +265,43 @@ receive_message :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_
         }
     }
     if headers_iterator.malformed {
-        return message, false, .BAD_REQUEST;
+        success    = false;
+        reply_with = .BAD_REQUEST;
     }
-    if content_length == -1 && had_transfer_encoding {
+
+    if success && content_length == -1 && had_transfer_encoding {
         // TO-DO(completeness): we should support Transfer-Encoding and the various methods it entails.
         //
         // see https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Transfer-Encoding#chunked
         log_error("Currently, this HTTP implementation is incomplete because it does not support Transfer-Encoding, but rather only Content-Length.");
-        return message, false, .NOT_IMPLEMENTED;
+        success    = false;
+        reply_with = .NOT_IMPLEMENTED;
     }
-    if content_length > MAX_BODY && !had_transfer_encoding {
+    if success && content_length > MAX_BODY && !had_transfer_encoding {
         log_error("Content-Length exceeeds the maximum % that's accepted for the body's length.", MAX_BODY);
-        return message, false, .CONTENT_TOO_LARGE;
-    }
-    message.body = alloc_string(content_length);
-    // at this point, we might've already received some data of the body in the case where
-    // the head is smaller than the stack buffer we allocate for it
-    memcpy(message.body.data, head.data + head.count, min(head_bytes_read - head.count, content_length));
-    body_bytes_read := head_bytes_read - head.count;
-    while body_bytes_read < message.body.count {
-        n := recv(s, message.body.data + body_bytes_read, xx (message.body.count - body_bytes_read), 0);
-        if n == -1 {
-            log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-            return message, false, .BAD_REQUEST;
-        }
-        body_bytes_read += n;
+        success    = false;
+        reply_with = .CONTENT_TOO_LARGE;
     }
 
-    return message, true, .OK;
+    if success {
+        message.body = alloc_string(content_length);
+        // at this point, we might've already received some data of the body in the case where
+        // the head is smaller than the stack buffer we allocate for it
+        memcpy(message.body.data, head.data + head.count, min(head_bytes_read - head.count, content_length));
+        body_bytes_read := head_bytes_read - head.count;
+        while success && body_bytes_read < message.body.count {
+            n := recv(s, message.body.data + body_bytes_read, xx (message.body.count - body_bytes_read), 0);
+            if n == -1 {
+                log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
+                success    = false;
+                reply_with = .BAD_REQUEST;
+            } else {
+                body_bytes_read += n;
+            }
+        }
+    }
+
+    return success, reply_with;
 }
 
 Http_Message_To_Send :: struct {
@@ -269,13 +326,14 @@ write_message_body :: (message: *Http_Message_To_Send, body: string) {
     append(*message.body, body);
 }
 send_all :: (s: Socket, message: string) -> bool {
-    sent := 0;
-    while sent < message.count {
+    success := true;
+    sent    := 0;
+    while success && sent < message.count {
         n := send(s, message.data + sent, xx (message.count - sent), 0);
-        if n == -1 then return false;
-        sent += n;
+        if n == -1  success = false;
+        else        sent += n;
     }
-    return true;
+    return success;
 }
 send_string_builder :: (s: Socket, builder: *String_Builder) -> bool {
     success := true;
@@ -293,18 +351,20 @@ send_string_builder :: (s: Socket, builder: *String_Builder) -> bool {
     return success;
 }
 send_message :: (s: Socket, message: *Http_Message_To_Send) -> bool {
-    if !send_string_builder(s, *message.head) {
+    success := send_string_builder(s, *message.head);
+    if !success {
         log_error("Could not send the head for this request.");
-        return false;
     }
-    if !send_all(s, "\r\n") {
-        return false;
+    if success {
+        success = send_all(s, "\r\n");
     }
-    if !send_string_builder(s, *message.body) {
-        log_error("Could not send the body for this request.");
-        return false;
+    if success {
+        success = send_string_builder(s, *message.body);
+        if !success {
+            log_error("Could not send the body for this request.");
+        }
     }
-    return true;
+    return success;
 }
 
 send_error :: (s: Socket, status_code: Http_Status_Code) -> bool {
