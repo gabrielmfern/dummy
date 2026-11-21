@@ -239,15 +239,51 @@ receive_response :: (s: Socket) -> Http_Message, success: bool {
     }
     return message, success;
 }
+Pending_Bytes :: struct {
+    data:  [MAX_HEAD]u8;
+    start: int;
+    end:   int;
+}
+receive_line :: (s: Socket, pending: *Pending_Bytes) -> success: bool, line: string {
+    success := true;
+    line:      string;
+
+    line_end := find_index_from_left(to_string(pending.data.data + pending.start, pending.end - pending.start), "\r\n");
+    while success && line_end < 0 {
+        unread := pending.end - pending.start;
+        for 0..unread - 1  pending.data[it] = pending.data[pending.start + it];
+        pending.start = 0;
+        pending.end   = unread;
+
+        if pending.end == pending.data.count {
+            log_error("A line in the chunked body is longer than % bytes.", MAX_HEAD);
+            success = false;
+        } else {
+            n := recv(s, pending.data.data + pending.end, xx (pending.data.count - pending.end), 0);
+            if n <= 0 {
+                log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
+                success = false;
+            } else {
+                pending.end += n;
+                line_end = find_index_from_left(to_string(pending.data.data, pending.end), "\r\n");
+            }
+        }
+    }
+    if success {
+        line = to_string(pending.data.data + pending.start, line_end);
+        pending.start += line_end + 2;
+    }
+    return success, line;
+}
 receive_body :: (s: Socket, message: *Http_Message, head: string, head_bytes_read: int) -> success: bool, reply_with: Http_Status_Code {
     success    := true;
     reply_with := Http_Status_Code.OK;
 
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
 
-    content_length:        s64  = -1;
-    had_transfer_encoding: bool = false;
-    headers_iterator:      Headers_Iterator;
+    content_length:   s64  = -1;
+    chunked:          bool = false;
+    headers_iterator: Headers_Iterator;
     headers_iterator_init(*headers_iterator, message);
     while headers_iterator_next(*headers_iterator) {
         if equal_nocase(headers_iterator.name, "Content-Length") {
@@ -258,32 +294,101 @@ receive_body :: (s: Socket, message: *Http_Message, head: string, head_bytes_rea
             } else {
                 content_length = result;
             }
-            break;
         } else if equal_nocase(headers_iterator.name, "Transfer-Encoding") {
-            had_transfer_encoding = true;
-            break;
+            if chunked || !equal_nocase(headers_iterator.value, "chunked") {
+                log_error("Only a single Transfer-Encoding of \"chunked\" is supported, got \"%\".", headers_iterator.value);
+                success    = false;
+                reply_with = .NOT_IMPLEMENTED;
+            }
+            chunked = true;
         }
     }
     if headers_iterator.malformed {
         success    = false;
         reply_with = .BAD_REQUEST;
     }
-
-    if success && content_length == -1 && had_transfer_encoding {
-        // TO-DO(completeness): we should support Transfer-Encoding and the various methods it entails.
-        //
-        // see https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Transfer-Encoding#chunked
-        log_error("Currently, this HTTP implementation is incomplete because it does not support Transfer-Encoding, but rather only Content-Length.");
+    if success && chunked && content_length != -1 {
+        log_error("A message can't have both Content-Length and Transfer-Encoding.");
         success    = false;
-        reply_with = .NOT_IMPLEMENTED;
+        reply_with = .BAD_REQUEST;
     }
-    if success && content_length > MAX_BODY && !had_transfer_encoding {
+    if success && content_length > MAX_BODY {
         log_error("Content-Length exceeeds the maximum % that's accepted for the body's length.", MAX_BODY);
         success    = false;
         reply_with = .CONTENT_TOO_LARGE;
     }
 
-    if success {
+    if success && chunked {
+        pending: Pending_Bytes;
+        pending.end = head_bytes_read - head.count;
+        memcpy(pending.data.data, head.data + head.count, pending.end);
+
+        message.body = alloc_string(MAX_BODY);
+        body_count  := 0;
+        last_chunk  := false;
+        while success && !last_chunk {
+            size_line: string;
+            success, size_line = receive_line(s, *pending);
+            if success {
+                extension := find_index_from_left(size_line, #char ";");
+                if extension != -1  size_line.count = extension;
+                size_line = trim(size_line);
+
+                size, parsed, remainder := string_to_int(size_line, base = 16);
+                if !parsed || remainder || size_line[0] == #char "-" || size_line[0] == #char "+" {
+                    log_error("Invalid chunk size: %", size_line);
+                    success    = false;
+                    reply_with = .BAD_REQUEST;
+                } else if size_line.count > 7 || body_count + size > MAX_BODY {
+                    log_error("The chunked body exceeds the maximum % that's accepted for the body's length.", MAX_BODY);
+                    success    = false;
+                    reply_with = .CONTENT_TOO_LARGE;
+                } else if size == 0 {
+                    last_chunk = true;
+                } else {
+                    from_pending := min(size, pending.end - pending.start);
+                    memcpy(message.body.data + body_count, pending.data.data + pending.start, from_pending);
+                    pending.start += from_pending;
+                    body_count    += from_pending;
+
+                    chunk_end := body_count + size - from_pending;
+                    while success && body_count < chunk_end {
+                        n := recv(s, message.body.data + body_count, xx (chunk_end - body_count), 0);
+                        if n <= 0 {
+                            log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
+                            success = false;
+                        } else {
+                            body_count += n;
+                        }
+                    }
+
+                    if success {
+                        after_data: string;
+                        success, after_data = receive_line(s, *pending);
+                        if success && after_data {
+                            log_error("Chunk data is not followed by \\r\\n.");
+                            success = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        trailers_done := false;
+        while success && !trailers_done {
+            trailer: string;
+            success, trailer = receive_line(s, *pending);
+            trailers_done = !trailer;
+        }
+
+        if success {
+            message.body.count = body_count;
+        } else {
+            free(message.body.data);
+            message.body = "";
+            if reply_with == .OK  reply_with = .BAD_REQUEST;
+        }
+    } else if success {
         message.body = alloc_string(content_length);
         // at this point, we might've already received some data of the body in the case where
         // the head is smaller than the stack buffer we allocate for it
