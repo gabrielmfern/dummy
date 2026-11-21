@@ -80,6 +80,8 @@ Http_Status_Code :: enum u16 {
 
 // 16 kilobytes
 MAX_HEAD :: 16 * 1024;
+// 1 megabyte
+MAX_BODY :: 1024 * 1024;
 Http_Message :: struct {
     kind: enum {
         UNINITIALIZED :: 0; REQUEST; RESPONSE;
@@ -103,7 +105,8 @@ Headers_Iterator :: struct {
     message:        *Http_Message;
     head_remainder: string;
     name:           string;
-    value:         string;
+    value:          string;
+    malformed:      bool;
 };
 headers_iterator_init :: (iterator: *Headers_Iterator, message: *Http_Message) {
     iterator.message = message;
@@ -117,9 +120,7 @@ headers_iterator_next :: (iterator: *Headers_Iterator) -> bool {
 
     colon := find_index_from_left(line, #char ":");
     if colon <= 0 {
-        if iterator.message.kind == .REQUEST && !send_error(.BAD_REQUEST) { // malformed header
-            log_error("Could not even send the a response back to this bad request.");
-        }
+        iterator.malformed = true;
         return false;
     }
     iterator.name  = slice(line, 0, colon);
@@ -129,10 +130,9 @@ headers_iterator_next :: (iterator: *Headers_Iterator) -> bool {
 }
 headers_iterator_reset :: (iterator: *Headers_Iterator) {
     iterator.head_remainder = iterator.message.headers;
+    iterator.malformed      = false;
 }
-// 1 megabyte
-MAX_BODY :: 1024 * 1024;
-receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return specific errors for specific handling
+receive_message :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_Status_Code {
     message: Http_Message;
 
     // first we read the head of the response into a 16KB buffer on the stack
@@ -142,7 +142,7 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         n := recv(s, message.head_buffer.data + head_bytes_read, xx (message.head_buffer.count - head_bytes_read), 0);
         if n <= 0 {
             log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-            return message, false;
+            return message, false, .BAD_REQUEST;
         }
         from    := max(0, head_bytes_read - 3);
         head_bytes_read += n;
@@ -158,7 +158,7 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         version_end := find_index_from_left(head_rest, #char " ");
         if version_end == -1 {
             log_error("Could not find the end of the version in the response's start line");
-            return message, false;
+            return message, false, .BAD_REQUEST;
         }
         version = slice(head_rest, 0, version_end);
         advance(*head_rest, version_end);
@@ -166,7 +166,7 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         result, success, remainder := string_to_int(head_rest, T = u16);
         if !success || !begins_with(remainder, " ") {
             log_error("Could not parse http status code from response %", head_rest);
-            return message, false;
+            return message, false, .BAD_REQUEST;
         }
         message.status_code = cast(Http_Status_Code)result;
     } else {
@@ -195,11 +195,7 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         message.version = .ONE_ONE;
     } else {
         log_error("Unsupported HTTP version: %", version);
-        reply_with: Http_Status_Code = ifx begins_with(version, "HTTP/") then .HTTP_VERSION_NOT_SUPPORTED else .BAD_REQUEST;
-        if message.kind == .REQUEST && !send_error(reply_with) {
-            log_error("Could not even send the a response back to this bad request.");
-        }
-        return message, false;
+        return message, false, ifx begins_with(version, "HTTP/") then .HTTP_VERSION_NOT_SUPPORTED else .BAD_REQUEST;
     }
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
 
@@ -211,10 +207,7 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         if equal_nocase(headers_iterator.name, "Content-Length") {
             result, ok, remainder := string_to_int(headers_iterator.value, T = s64);
             if !ok || remainder || headers_iterator.value[0] < #char "0" || headers_iterator.value[0] > #char "9" {
-                if message.kind == .REQUEST && !send_error(.BAD_REQUEST) {
-                    log_error("Could not even send the a response back to this bad request.");
-                }
-                return message, false;
+                return message, false, .BAD_REQUEST;
             }
             content_length = result;
             break;
@@ -223,16 +216,19 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
             break;
         }
     }
+    if headers_iterator.malformed {
+        return message, false, .BAD_REQUEST;
+    }
     if content_length == -1 && had_transfer_encoding {
         // TO-DO(completeness): we should support Transfer-Encoding and the various methods it entails.
         //
         // see https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Transfer-Encoding#chunked
         log_error("Currently, this HTTP implementation is incomplete because it does not support Transfer-Encoding, but rather only Content-Length.");
-        return message, false;
+        return message, false, .NOT_IMPLEMENTED;
     }
     if content_length > MAX_BODY && !had_transfer_encoding {
         log_error("Content-Length exceeeds the maximum % that's accepted for the body's length.", MAX_BODY);
-        return message, false;
+        return message, false, .CONTENT_TOO_LARGE;
     }
     message.body = alloc_string(content_length);
     // at this point, we might've already received some data of the body in the case where
@@ -243,12 +239,12 @@ receive_message :: (s: Socket) -> Http_Message, success: bool { // TO-DO: return
         n := recv(s, message.body.data + body_bytes_read, xx (message.body.count - body_bytes_read), 0);
         if n == -1 {
             log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-            return message, false;
+            return message, false, .BAD_REQUEST;
         }
         body_bytes_read += n;
     }
 
-    return message, true;
+    return message, true, .OK;
 }
 
 Http_Message_To_Send :: struct {
@@ -258,35 +254,17 @@ Http_Message_To_Send :: struct {
 init_message_as_request :: (message: *Http_Message_To_Send, path: string, method: Http_Request_Method) {
     init_string_builder(*message.head);
     init_string_builder(*message.body);
-
-    request_method_type_info := cast(*Type_Info_Enum) type_info(Http_Request_Method);
-    request_method_name: string;
-    for request_method_type_info.values {
-        if it == xx method {
-            request_method_name = request_method_type_info.names[it_index];
-        }
-    }
-    assert(request_method_name.count != 0);
-    print_to_builder(*message.head, "% % HTTP/1.1\r\n", request_method_name, path);
+    print_to_builder(*message.head, "% % HTTP/1.1\r\n", method, path);
 }
 init_message_as_response :: (message: *Http_Message_To_Send, status_code: Http_Status_Code) {
     init_string_builder(*message.head);
     init_string_builder(*message.body);
-
-    status_code_type_info := cast(*Type_Info_Enum) type_info(Http_Status_Code);
-    status_code_name: string;
-    for status_code_type_info.values {
-        if it == xx status_code {
-            status_code_name = status_code_type_info.names[it_index];
-        }
-    }
-    assert(status_code_name.count != 0);
-    print_to_builder(*message.head, "HTTP/1.1 % %\r\n", cast(u16)status_code, status_code_name);
+    print_to_builder(*message.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
 }
 write_message_header :: (message: *Http_Message_To_Send, name: string, value: string) {
     print_to_builder(*message.head, "%: %\r\n", name, value);
 }
-write_message :: (message: *Http_Message_To_Send, body: string) {
+write_message_body :: (message: *Http_Message_To_Send, body: string) {
     write_message_header(message, "Content-Length", tprint("%", body.count));
     append(*message.body, body);
 }
@@ -329,30 +307,8 @@ send_message :: (s: Socket, message: *Http_Message_To_Send) -> bool {
     return true;
 }
 
-send_error :: (status_code: Http_Status_Code) -> bool {
+send_error :: (s: Socket, status_code: Http_Status_Code) -> bool {
     message: Http_Message_To_Send;
     init_message_as_response(*message, status_code);
-    return send_message(context.socket, *message);
+    return send_message(s, *message);
 }
-
-#add_context socket: Socket;
-
-main :: () {
-    assert(socket_init(), "Could not init socket");
-
-    server := socket(AF_INET, .STREAM, .TCP);
-    bind(server, "127.0.0.1", 3000);
-    listen(server, SOMAXCONN);
-
-    print("server is running on port 3000\n");
-
-    context.socket = accept(server);
-    message, ok   := receive_message(context.socket);
-    assert(ok, "we should receive a message here, man");
-
-    message_to_send: Http_Message_To_Send;
-    init_message_as_response(*message_to_send, .OK);
-    write_message(*message_to_send, "hey, dude!!! this was sent over the worst protocol ever!!");
-    assert(send_message(context.socket, *message_to_send), "could not send response");
-}
-
