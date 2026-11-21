@@ -508,5 +508,6 @@ send_message :: (s: Socket, message: *Http_Message_To_Send) -> bool {
 send_error :: (s: Socket, status_code: Http_Status_Code) -> bool {
     message: Http_Message_To_Send;
     init_message_as_response(*message, status_code);
+    write_message_header(*message, "Content-Length", "0");
     return send_message(s, *message);
 }
