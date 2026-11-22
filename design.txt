@@ -1,0 +1,23 @@
+====
+
+Use case and constraints
+
+I want a way to generate forbear's website HTML from some base palette, some base syntax highlighting, and some base interactivity.
+
+forbear's website is also going to include documentation very soon, so that's now another big problem that would be nice if this could solve.
+
+I would kind of like what I was able to do with a Zig library that defined HTML as a raw string from Zig. The problems that I had were mostly about writing the strings in Zig, which I'm unsure of what to do about with Jai.
+
+Starting from constraints of the forbear website use case. Ideally, I would like to be able to host this on Vercel. To host this on Vercel, we will need both a way to simply run an HTTP server (to run locally, in this use case), as well as a way to run against https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html.
+
+I would like to be able to define routes through functions, and I would like to easily be able to integrate HTMX with it. I would also like to easily be able to use Tailwind with it.
+
+Given that a server is simply a loop receiving messages, we can simply define a route function as an if statement on the route of the loop. We should not be using function pointers. We can simply define a `route` function that returns boolean by checking that the context's route matches the path. This also allows us to define more complex globs and other similar things in these route functions.
+
+===
+
+HTTP API
+
+I am thinking of instead of doing the classic hash table for the headers of the request or the response, to instead parse the ones that come in from a struct at compile-time. I don't think we really need this in theory, we can simply iterate the headers as a string instead.
+
+
