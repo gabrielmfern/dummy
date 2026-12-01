@@ -50,7 +50,7 @@ server_proc :: (thread: *Thread) -> s64 {
         if !ok {
             assert(send_error(client, reply_with), "Cuold not send reply to failed reception of message.");
         } else {
-            response := create_response(.OK);
+            response := create_response(.OK, date = false);
             append(*response.body,  "hey, dude!!! this was sent over the worst protocol ever!!");
             assert(send_message_builder(client, *response), "Could not send response.");
         }
@@ -107,7 +107,7 @@ main :: () {
                 capture_and_return_output = true);
             log("%", output);
             assert(result.exit_code == 0, "httpie request succeeded");
-            assert(output == "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!");
+            assert(output == "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!");
         });
 
         // test("only supports HTTP/1.1", #code {
@@ -206,7 +206,7 @@ main :: () {
 
         test("GET to /anything", #code {
             {
-                request := create_request(.GET, "httpbin.org", "/anything");
+                request := create_request(.GET, "/anything", "httpbin.org");
                 ok := send_message_builder(httpbin, *request);
                 assert(ok, "Should successfully send GET http://httpbin.org/anything");
             }

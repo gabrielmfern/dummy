@@ -472,34 +472,68 @@ Message_Builder :: struct {
     body: String_Builder;
     head: String_Builder;
 }
-create_request :: (method: Request_Method, path: string, keep_alive := true) -> Message_Builder {
+create_request :: (
+    method: Request_Method,
+    path: string,
+    keep_alive := true,
+    user_agent := "dummy"
+) -> Message_Builder {
     builder: Message_Builder;
     builder.kind = .REQUEST;
     init_string_builder(*builder.head);
     init_string_builder(*builder.body);
     print_to_builder(*builder.head, "% % HTTP/1.1\r\n", method, path);
 
-    if keep_alive {
-        write_header(*builder, "Connection", "keep-alive");
+    // Keep alive is HTTP/1.1's default
+    if !keep_alive {
+        write_header(*builder, "Connection", "close");
+    }
+    if user_agent {
+        write_header(*builder, "User-Agent", user_agent);
     }
     return builder;
 }
-create_request :: (method: Request_Method, host: string, path: string, keep_alive := true) -> Message_Builder {
-    request := create_request(method, path);
-    if keep_alive {
-        write_header(*request, "Host", host);
-    }
+create_request :: (
+    method: Request_Method,
+    path: string,
+    host: string,
+    keep_alive := true,
+    user_agent := "dummy",
+) -> Message_Builder {
+    request := create_request(method, path, keep_alive, user_agent);
+    write_header(*request, "Host", host);
     return request;
 }
-create_response :: (status_code: Status_Code, keep_alive := true) -> Message_Builder {
+// HTTP IMF-fixdate format. See https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Date
+utc_date_in_fixdate :: () -> string {
+    DAYS :: string.["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    MONTHS :: string.["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    ct := to_calendar(current_time_consensus(), .UTC);
+    two_digits :: (n: s8) -> FormatInt #expand {
+        return formatInt(n, minimum_digits = 2);
+    }
+    return tprint(
+        "%, % % % %:%:% GMT",
+        DAYS[ct.day_of_week_starting_at_0],
+        two_digits(ct.day_of_month_starting_at_0 + 1),
+        MONTHS[ct.month_starting_at_0],
+        ct.year,
+        two_digits(ct.hour), two_digits(ct.minute), two_digits(ct.second)
+    );
+}
+create_response :: (status_code: Status_Code, keep_alive := true, date := true) -> Message_Builder {
     builder: Message_Builder;
     builder.kind = .RESPONSE;
     init_string_builder(*builder.head);
     init_string_builder(*builder.body);
     print_to_builder(*builder.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
 
-    if keep_alive {
-        write_header(*builder, "Connection", "keep-alive");
+    // Keep alive is HTTP/1.1's default
+    if !keep_alive {
+        write_header(*builder, "Connection", "close");
+    }
+    if date {
+        write_header(*builder, "Date", utc_date_in_fixdate());
     }
     return builder;
 }
@@ -554,7 +588,7 @@ send_error :: (s: Socket, status_code: Status_Code) -> bool {
 }
 
 HTTP_PORT :: "80";
-HTTPS_PORT :: "440";
+HTTPS_PORT :: "443";
 
 // Authority is the host name, but it can also include a port at the end. Basically what comes after
 // `http://` and before the path `/`.
