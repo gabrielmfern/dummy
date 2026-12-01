@@ -2,14 +2,14 @@
 #import "Socket";
 #import "String";
 
-Http_Request_Method :: enum {
+Request_Method :: enum {
     GET; QUERY; HEAD; POST; PUT; DELETE; CONNECT; OPTIONS; TRACE; PATCH;
 }
 // TO-DO: we currently only support ONE_ONE, support all HTTP versions
-Http_Version :: enum {
+Version :: enum {
     ZERO_NINE; ONE; ONE_ONE; TWO; THREE;
 }
-Http_Status_Code :: enum u16 {
+Status_Code :: enum u16 {
     CONTINUE :: 100;
     SWITCHING_PROTOCOLS :: 101;
     PROCESSING :: 102;
@@ -82,33 +82,34 @@ Http_Status_Code :: enum u16 {
 MAX_HEAD :: 16 * 1024;
 // 1 megabyte
 MAX_BODY :: 1024 * 1024;
-Http_Message :: struct {
-    kind: enum {
-        UNINITIALIZED :: 0; REQUEST; RESPONSE;
-    };
+Message_Kind :: enum {
+    UNINITIALIZED :: 0; REQUEST; RESPONSE;
+};
+Message :: struct {
+    kind: Message_Kind;
     head_buffer: [MAX_HEAD]u8;
 
-    version: Http_Version;
+    version: Version;
     headers: string;
     body: string;
 
     // request properties
     // GET / HTTP/1.1\r\n
-    method: Http_Request_Method;
+    method: Request_Method;
     path: string;
 
     // response properties
     // HTTP/1.1 200 OK\r\n
-    status_code: Http_Status_Code;
+    status_code: Status_Code;
 };
 Headers_Iterator :: struct {
-    message:        *Http_Message;
+    message: *Message;
     head_remainder: string;
-    name:           string;
-    value:          string;
-    malformed:      bool;
+    name: string;
+    value: string;
+    malformed: bool;
 };
-headers_iterator_init :: (iterator: *Headers_Iterator, message: *Http_Message) {
+headers_iterator_init :: (iterator: *Headers_Iterator, message: *Message) {
     iterator.message = message;
     iterator.head_remainder = message.headers;
 }
@@ -134,7 +135,7 @@ headers_iterator_reset :: (iterator: *Headers_Iterator) {
     iterator.head_remainder = iterator.message.headers;
     iterator.malformed      = false;
 }
-receive_head :: (s: Socket, message: *Http_Message) -> ok: bool, head: string, head_bytes_read: int {
+receive_head :: (s: Socket, message: *Message) -> ok: bool, head: string, head_bytes_read: int {
     ok := true;
     head: string;
 
@@ -162,9 +163,9 @@ receive_head :: (s: Socket, message: *Http_Message) -> ok: bool, head: string, h
     }
     return ok, head, head_bytes_read;
 }
-receive_request :: (s: Socket) -> Http_Message, ok: bool, reply_with: Http_Status_Code {
-    message: Http_Message;
-    reply_with := Http_Status_Code.OK;
+receive_request :: (s: Socket) -> Message, ok: bool, reply_with: Status_Code {
+    message: Message;
+    reply_with := Status_Code.OK;
 
     ok, head, head_bytes_read := receive_head(s, *message);
     if !ok {
@@ -175,10 +176,10 @@ receive_request :: (s: Socket) -> Http_Message, ok: bool, reply_with: Http_Statu
         message.kind = .REQUEST;
 
         head_rest := trim_left(head);
-        request_method_type_info := cast(*Type_Info_Enum) type_info(Http_Request_Method);
+        request_method_type_info := cast(*Type_Info_Enum) type_info(Request_Method);
         for method_name: request_method_type_info.names {
             if begins_with_nocase(head_rest, method_name) {
-                message.method = cast(Http_Request_Method)it_index;
+                message.method = cast(Request_Method)it_index;
                 advance(*head_rest, method_name.count);
             }
         }
@@ -212,8 +213,8 @@ receive_request :: (s: Socket) -> Http_Message, ok: bool, reply_with: Http_Statu
     }
     return message, ok, reply_with;
 }
-receive_response :: (s: Socket) -> Http_Message, ok: bool {
-    message: Http_Message;
+receive_response :: (s: Socket) -> Message, ok: bool {
+    message: Message;
 
     ok, head, head_bytes_read := receive_head(s, *message);
 
@@ -237,7 +238,7 @@ receive_response :: (s: Socket) -> Http_Message, ok: bool {
                 log_error("Unsupported HTTP version: %", version);
                 ok = false;
             } else {
-                message.status_code = cast(Http_Status_Code)result;
+                message.status_code = cast(Status_Code)result;
                 message.version     = .ONE_ONE;
             }
         }
@@ -286,12 +287,12 @@ receive_line :: (s: Socket, pending: *Pending_Bytes) -> ok: bool, line: string {
 }
 receive_body :: (
     s: Socket,
-    message: *Http_Message,
+    message: *Message,
     head: string,
     head_bytes_read: int
-) -> ok: bool, reply_with: Http_Status_Code {
+) -> ok: bool, reply_with: Status_Code {
     ok := true;
-    reply_with := Http_Status_Code.OK;
+    reply_with := Status_Code.OK;
 
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
 
@@ -465,133 +466,130 @@ receive_body :: (
     return ok, reply_with;
 }
 
-Http_Message_To_Send :: struct {
+Message_Builder :: struct {
+    kind: Message_Kind;
+    // To write to this, just use print_to_builder or append from the String_Builder module.
     body: String_Builder;
     head: String_Builder;
 }
-init_message_as_request :: (message: *Http_Message_To_Send, path: string, method: Http_Request_Method) {
-    init_string_builder(*message.head);
-    init_string_builder(*message.body);
-    print_to_builder(*message.head, "% % HTTP/1.1\r\n", method, path);
+create_request :: (method: Request_Method, host: string, path: string) -> Message_Builder {
+    builder: Message_Builder;
+    builder.kind = .REQUEST;
+    init_string_builder(*builder.head);
+    init_string_builder(*builder.body);
+    print_to_builder(*builder.head, "% % HTTP/1.1\r\n", method, path);
+
+    write_header(*builder, "Host", host);
+    write_header(*builder, "Connection", "keep-alive");
+    return builder;
 }
-init_message_as_response :: (message: *Http_Message_To_Send, status_code: Http_Status_Code) {
-    init_string_builder(*message.head);
-    init_string_builder(*message.body);
-    print_to_builder(*message.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
+create_response :: (status_code: Status_Code) -> Message_Builder {
+    builder: Message_Builder;
+    builder.kind = .RESPONSE;
+    init_string_builder(*builder.head);
+    init_string_builder(*builder.body);
+    print_to_builder(*builder.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
+
+    write_header(*builder, "Connection", "keep-alive");
+    return builder;
 }
-write_message_header :: (message: *Http_Message_To_Send, name: string, value: string) {
-    print_to_builder(*message.head, "%: %\r\n", name, value);
+write_header :: (builder: *Message_Builder, name: string, value: string) {
+    print_to_builder(*builder.head, "%: %\r\n", name, value);
 }
-write_message_body :: (message: *Http_Message_To_Send, body: string) {
-    write_message_header(message, "Content-Length", tprint("%", body.count));
-    append(*message.body, body);
-}
+#scope_file
 send_all :: (s: Socket, message: string) -> bool {
     ok := true;
-    sent    := 0;
+    sent := 0;
     while ok && sent < message.count {
         n := send(s, message.data + sent, xx (message.count - sent), 0);
-        if n == -1  ok = false;
-        else        sent += n;
+        if n == -1 ok = false;
+        else sent += n;
     }
     return ok;
 }
 send_string_builder :: (s: Socket, builder: *String_Builder) -> bool {
-    ok := true;
-    buffer  := get_base_buffer(builder);
+    buffer := get_base_buffer(builder);
     while buffer {
         message: string = ---;
-        message.data    = get_buffer_data(buffer);
-        message.count   = buffer.count;
-        if !send_all(s, message) {
-            ok = false;
-            break;
-        }
+        message.data = get_buffer_data(buffer);
+        message.count = buffer.count;
+        if !send_all(s, message) return false;
         buffer = buffer.next;
     }
-    return ok;
+    return true;
 }
-send_message :: (s: Socket, message: *Http_Message_To_Send) -> bool {
-    ok := send_string_builder(s, *message.head);
-    if !ok {
+#scope_export
+// Sends a request or a response.
+send_message_builder :: (s: Socket, builder: *Message_Builder) -> bool {
+    defer reset(*builder.head);
+    defer reset(*builder.body);
+    body_count := builder_string_length(*builder.body);
+    if builder.kind == .RESPONSE {
+        print_to_builder(*builder.head, "Content-Length: %\r\n", body_count);
+    }
+    append(*builder.head, "\r\n");
+    if !send_string_builder(s, *builder.head) {
         log_error("Could not send the head for this request.");
+        return false;
     }
-    if ok {
-        ok = send_all(s, "\r\n");
+    if !send_string_builder(s, *builder.body) {
+        log_error("Could not send the body for this request.");
+        return false;
     }
-    if ok {
-        ok = send_string_builder(s, *message.body);
-        if !ok {
-            log_error("Could not send the body for this request.");
-        }
-    }
-    return ok;
+    return true;
 }
-
-send_error :: (s: Socket, status_code: Http_Status_Code) -> bool {
-    message: Http_Message_To_Send;
-    init_message_as_response(*message, status_code);
-    write_message_header(*message, "Content-Length", "0");
-    return send_message(s, *message);
+send_error :: (s: Socket, status_code: Status_Code) -> bool {
+    response := create_response(status_code);
+    return send_message_builder(s, *response);
 }
 
 HTTP_PORT :: "80";
 HTTPS_PORT :: "440";
-fetch :: (method: Http_Request_Method, url: string) -> response: Http_Message, ok: bool {
-    rest := url;
-    if begins_with(rest, "https://") {
-        log_error("https is not supported yet: %", url);
-        return .{}, false;
-    }
-    if !begins_with(rest, "http://") {
-        log_error("Expected the url to start with http://, got %", url);
-        return .{}, false;
-    }
-    advance(*rest, "http://".count);
 
-    authority := rest;
-    path := "/";
-    slash := find_index_from_left(rest, #char "/");
-    if slash != -1 {
-        authority = slice(rest, 0, slash);
-        path = slice(rest, slash, rest.count - slash);
-    }
+// Authority is the host name, but it can also include a port at the end. Basically what comes after
+// `http://` and before the path `/`.
+//
+// Https is not supported.
+connect :: (authority: string) -> Socket, ok: bool {
+    s := INVALID_SOCKET;
+    ok := true;
     has_port, host, port := split_from_left(authority, #char ":");
     if !has_port {
         host = authority;
-        port = "80";
+        port = HTTP_PORT;
     }
-
     hints: addrinfo;
     hints.ai_family = AF_INET;
-    hints.ai_socktype = xx SOCK_STREAM;
+    hints.ai_socktype = .STREAM;
     addresses: *addrinfo;
     resolve_error := getaddrinfo(temp_c_string(host), temp_c_string(port), *hints, *addresses);
-    if resolve_error != 0 {
+    if resolve_error == 0 {
+        defer freeaddrinfo(addresses);
+
+        address := addresses;
+        while address {
+            s = socket(address.ai_family, xx address.ai_socktype, xx address.ai_protocol);
+            if     s != INVALID_SOCKET
+                && connect(s, address.ai_addr, xx address.ai_addrlen) == 0 {
+                break;
+            }
+            close_and_reset(*s);
+            address = address.ai_next;
+        }
+        if address {
+            timeout_ms: u32 = 1000;
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, cast(*u8) *timeout_ms, size_of(u32));
+        } else {
+            log_error("Could not connect to %:%: %", host, port, get_last_socket_error());
+            ok = false;
+        }
+    } else {
         #if OS == .WINDOWS {
             log_error("Could not resolve %: %", host, resolve_error);
         } else {
             log_error("Could not resolve %: %", host, to_string(gai_strerror(resolve_error)));
         }
-        return .{}, false;
+        ok = false;
     }
-    defer freeaddrinfo(addresses);
-
-    s := INVALID_SOCKET;
-    address := addresses;
-    while address {
-        s = socket(address.ai_family, xx address.ai_socktype, xx address.ai_protocol);
-        if s != INVALID_SOCKET && connect(s, address.ai_addr, xx address.ai_addrlen) == 0 {
-            break;
-        }
-        close_and_reset(*s);
-        address = address.ai_next;
-    }
-    if !address {
-        log_error("Could not connect to %:%: %", host, port, get_last_socket_error());
-        return .{}, false;
-    }
-
-    timeout_ms: u32 = 1000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, cast(*u8) *timeout_ms, size_of(u32));
+    return s, ok;
 }
