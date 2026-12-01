@@ -18,6 +18,6 @@ Given that a server is simply a loop receiving messages, we can simply define a 
 
 HTTP API
 
-I am thinking of instead of doing the classic hash table for the headers of the request or the response, to instead parse the ones that come in from a struct at compile-time. I don't think we really need this in theory, we can simply iterate the headers as a string instead.
+I am thinking of instead of doing the classic hash table for the headers of the request or the response, to instead parse the ones that come in from a struct at compile-time. I don't think we really need this in theory. We can simply iterate the headers as a string instead.
 
 

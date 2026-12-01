@@ -102,6 +102,10 @@ Message :: struct {
     // HTTP/1.1 200 OK\r\n
     status_code: Status_Code;
 };
+free :: (message: *Message) {
+    free(message.body);
+    message.body = "";
+}
 Headers_Iterator :: struct {
     message: *Message;
     head_remainder: string;
@@ -447,8 +451,8 @@ receive_body :: (
         }
     } else if ok {
         message.body = alloc_string(content_length);
-        // at this point, we might've already received some data of the body in the case where
-        // the head is smaller than the stack buffer we allocate for it
+        // At this point, we might've already received some data of the body in the case where the
+        // head is smaller than the stack buffer we allocate for it.
         memcpy(message.body.data, head.data + head.count, min(head_bytes_read - head.count, content_length));
         body_bytes_read := head_bytes_read - head.count;
         while ok && body_bytes_read < message.body.count {
@@ -471,6 +475,10 @@ Message_Builder :: struct {
     // To write to this, just use print_to_builder or append from the String_Builder module.
     body: String_Builder;
     head: String_Builder;
+}
+reset :: (builder: *Message_Builder) {
+    reset(*builder.head);
+    reset(*builder.body);
 }
 create_request :: (
     method: Request_Method,
@@ -504,7 +512,8 @@ create_request :: (
     write_header(*request, "Host", host);
     return request;
 }
-// HTTP IMF-fixdate format. See https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Date
+// HTTP IMF-fixdate format. See
+// https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Date
 utc_date_in_fixdate :: () -> string {
     DAYS :: string.["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     MONTHS :: string.["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -565,8 +574,7 @@ send_string_builder :: (s: Socket, builder: *String_Builder) -> bool {
 #scope_export
 // Sends a request or a response.
 send_message_builder :: (s: Socket, builder: *Message_Builder) -> bool {
-    defer reset(*builder.head);
-    defer reset(*builder.body);
+    defer reset(*builder);
     body_count := builder_string_length(*builder.body);
     if builder.kind == .RESPONSE {
         print_to_builder(*builder.head, "Content-Length: %\r\n", body_count);
@@ -595,6 +603,7 @@ HTTPS_PORT :: "443";
 //
 // Https is not supported.
 connect :: (authority: string) -> Socket, ok: bool {
+    // TO-DO: support HTTPs, that's a basic standard for the web today.
     s := INVALID_SOCKET;
     ok := true;
     has_port, host, port := split_from_left(authority, #char ":");

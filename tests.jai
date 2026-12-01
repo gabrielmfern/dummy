@@ -47,6 +47,7 @@ server_proc :: (thread: *Thread) -> s64 {
     while true {
         client                  := accept((cast(*Socket) thread.data).*);
         message, ok, reply_with := receive_request(client);
+        defer free(*message);
         if !ok {
             assert(send_error(client, reply_with), "Cuold not send reply to failed reception of message.");
         } else {
@@ -213,6 +214,7 @@ main :: () {
 
             {
                 response, ok := receive_response(httpbin);
+                defer free(*response);
                 assert(ok && response.kind == .RESPONSE, "Should've receive a response back from GET http://httpbin.org/anything");
                 assert(
                     response.status_code == .OK,
