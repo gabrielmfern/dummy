@@ -1,5 +1,6 @@
 #import "Basic";
 #import "Process";
+#import "String";
 #import "Thread";
 #import "Socket";
 #import,file "./dummy.jai";
@@ -25,6 +26,22 @@ test :: (name: string, body: Code) #expand {
     // If the body of the test ran and got here, it means the asserts succeed.
     // If it had failed, the program would've exited.
     print(" \e[32mOK\e[0m\n");
+    print_test_logs();
+}
+
+test_logs: [..] string;
+test_logs_mutex: Mutex;
+print_test_logs :: () {
+    lock(*test_logs_mutex);
+    defer unlock(*test_logs_mutex);
+    for test_logs {
+        for line: split(trim_right(it), "\n",, temp) {
+            for 0..context.suite_depth print("    ");
+            print("%\n", line);
+        }
+        free(it);
+    }
+    array_reset_keeping_memory(*test_logs);
 }
 server_proc :: (thread: *Thread) -> s64 {
     while true {
@@ -63,6 +80,13 @@ main :: () {
 
     print("Server is running on port 3000.\n");
 
+    init(*test_logs_mutex);
+    context.logger = (message: string, data: *void, info: Log_Info) {
+        lock(*test_logs_mutex);
+        defer unlock(*test_logs_mutex);
+        array_add(*test_logs, copy_string(message));
+    };
+
     server_thread: Thread;
     assert(thread_init(*server_thread, server_proc), "Could not start thread with the server.");
     server_thread.data = *server;
@@ -71,6 +95,7 @@ main :: () {
 
     context.assertion_failed = (loc: Source_Code_Location, message: string) -> bool {
         print(" \e[31mFAILED\e[0m\n");
+        print_test_logs();
         for 0..context.suite_depth print("    ");
         print("%:%: %\n", loc.fully_pathed_filename, loc.line_number, message);
         exit(1);
@@ -79,7 +104,8 @@ main :: () {
 
     test("properly responds to an httpie request", #code {
         result, output := run_command("http", "--ignore-stdin", "-v", "GET", "http://localhost:3000",
-                                      capture_and_return_output = true, print_captured_output = true);
+                                      capture_and_return_output = true);
+        log("%", output);
         assert(result.exit_code == 0, "httpie request succeeded");
         assert(output == "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!");
     });
