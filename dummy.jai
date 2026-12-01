@@ -92,6 +92,7 @@ Message :: struct {
     version: Version;
     headers: string;
     body: string;
+    body_buffer: *u8;
 
     // request properties
     // GET / HTTP/1.1\r\n
@@ -102,8 +103,11 @@ Message :: struct {
     // HTTP/1.1 200 OK\r\n
     status_code: Status_Code;
 };
+// Ideally you wouldn't use this at all and would just let the operating system free the message,
+// but this remains here as an option.
 free :: (message: *Message) {
-    free(message.body);
+    free(message.body_buffer);
+    message.body_buffer = null;
     message.body = "";
 }
 Headers_Iterator :: struct {
@@ -143,6 +147,14 @@ receive_head :: (s: Socket, message: *Message) -> ok: bool, head: string, head_b
     ok := true;
     head: string;
 
+    message.kind = .UNINITIALIZED;
+    message.version = xx 0;
+    message.headers = "";
+    message.body = "";
+    message.method = xx 0;
+    message.path = "";
+    message.status_code = xx 0;
+
     // first we read the head of the message into a 16KB buffer on the stack
     head_bytes_read := 0;
     head_end := -1;
@@ -167,11 +179,10 @@ receive_head :: (s: Socket, message: *Message) -> ok: bool, head: string, head_b
     }
     return ok, head, head_bytes_read;
 }
-receive_request :: (s: Socket) -> Message, ok: bool, reply_with: Status_Code {
-    message: Message;
+receive_request :: (s: Socket, message: *Message) -> ok: bool, reply_with: Status_Code {
     reply_with := Status_Code.OK;
 
-    ok, head, head_bytes_read := receive_head(s, *message);
+    ok, head, head_bytes_read := receive_head(s, message);
     if !ok {
         reply_with = .BAD_REQUEST;
     }
@@ -213,14 +224,12 @@ receive_request :: (s: Socket) -> Message, ok: bool, reply_with: Status_Code {
     }
 
     if ok {
-        ok, reply_with = receive_body(s, *message, head, head_bytes_read);
+        ok, reply_with = receive_body(s, message, head, head_bytes_read);
     }
-    return message, ok, reply_with;
+    return ok, reply_with;
 }
-receive_response :: (s: Socket) -> Message, ok: bool {
-    message: Message;
-
-    ok, head, head_bytes_read := receive_head(s, *message);
+receive_response :: (s: Socket, message: *Message) -> ok: bool {
+    ok, head, head_bytes_read := receive_head(s, message);
 
     if ok {
         message.kind = .RESPONSE;
@@ -249,9 +258,9 @@ receive_response :: (s: Socket) -> Message, ok: bool {
     }
 
     if ok {
-        ok = receive_body(s, *message, head, head_bytes_read);
+        ok = receive_body(s, message, head, head_bytes_read);
     }
-    return message, ok;
+    return ok;
 }
 Pending_Bytes :: struct {
     data:  [MAX_HEAD]u8;
@@ -350,10 +359,14 @@ receive_body :: (
     no_body := message.kind == .REQUEST && !chunked && content_length == -1;
     if message.kind == .RESPONSE && (status < 200 || status == 204 || status == 304) no_body = true;
 
+    if ok && !no_body && !message.body_buffer {
+        message.body_buffer = alloc(MAX_BODY);
+    }
+
     if ok && no_body {
         message.body = "";
     } else if ok && !chunked && content_length == -1 {
-        message.body = alloc_string(MAX_BODY);
+        message.body.data = message.body_buffer;
         body_count := head_bytes_read - head.count;
         memcpy(message.body.data, head.data + head.count, body_count);
         closed := false;
@@ -376,15 +389,14 @@ receive_body :: (
         if ok {
             message.body.count = body_count;
         } else {
-            free(message.body.data);
-            message.body = "";
+            message.body.count = 0;
         }
     } else if ok && chunked {
         pending: Pending_Bytes;
         pending.end = head_bytes_read - head.count;
         memcpy(pending.data.data, head.data + head.count, pending.end);
 
-        message.body = alloc_string(MAX_BODY);
+        message.body.data = message.body_buffer;
         body_count  := 0;
         last_chunk  := false;
         while ok && !last_chunk {
@@ -445,12 +457,12 @@ receive_body :: (
         if ok {
             message.body.count = body_count;
         } else {
-            free(message.body.data);
-            message.body = "";
+            message.body.count = 0;
             if reply_with == .OK  reply_with = .BAD_REQUEST;
         }
     } else if ok {
-        message.body = alloc_string(content_length);
+        message.body.data  = message.body_buffer;
+        message.body.count = content_length;
         // At this point, we might've already received some data of the body in the case where the
         // head is smaller than the stack buffer we allocate for it.
         memcpy(message.body.data, head.data + head.count, min(head_bytes_read - head.count, content_length));
@@ -465,6 +477,7 @@ receive_body :: (
                 body_bytes_read += n;
             }
         }
+        if !ok  message.body.count = 0;
     }
 
     return ok, reply_with;
@@ -574,7 +587,7 @@ send_string_builder :: (s: Socket, builder: *String_Builder) -> bool {
 #scope_export
 // Sends a request or a response.
 send_message_builder :: (s: Socket, builder: *Message_Builder) -> bool {
-    defer reset(*builder);
+    defer reset(builder);
     body_count := builder_string_length(*builder.body);
     if builder.kind == .RESPONSE {
         print_to_builder(*builder.head, "Content-Length: %\r\n", body_count);

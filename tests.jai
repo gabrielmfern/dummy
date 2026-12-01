@@ -44,10 +44,10 @@ print_test_logs :: () {
     array_reset_keeping_memory(*test_logs);
 }
 server_proc :: (thread: *Thread) -> s64 {
+    request: Message;
     while true {
-        client                  := accept((cast(*Socket) thread.data).*);
-        message, ok, reply_with := receive_request(client);
-        defer free(*message);
+        client := accept((cast(*Socket) thread.data).*);
+        ok, reply_with := receive_request(client, *request);
         if !ok {
             assert(send_error(client, reply_with), "Cuold not send reply to failed reception of message.");
         } else {
@@ -213,7 +213,8 @@ main :: () {
             }
 
             {
-                response, ok := receive_response(httpbin);
+                response: Message;
+                ok := receive_response(httpbin, *response);
                 defer free(*response);
                 assert(ok && response.kind == .RESPONSE, "Should've receive a response back from GET http://httpbin.org/anything");
                 assert(
