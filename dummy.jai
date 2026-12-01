@@ -143,8 +143,8 @@ headers_iterator_reset :: (iterator: *Headers_Iterator) {
     iterator.head_remainder = iterator.message.headers;
     iterator.malformed      = false;
 }
-receive_head :: (s: Socket, message: *Message) -> ok: bool, head: string, head_bytes_read: int {
-    ok := true;
+receive_head :: (s: Socket, message: *Message) -> reply_with: Status_Code, head: string, head_bytes_read: int {
+    reply_with := Status_Code.OK;
     head: string;
 
     message.kind = .UNINITIALIZED;
@@ -158,12 +158,12 @@ receive_head :: (s: Socket, message: *Message) -> ok: bool, head: string, head_b
     // first we read the head of the message into a 16KB buffer on the stack
     head_bytes_read := 0;
     head_end := -1;
-    while ok && head_end < 0 {
+    while reply_with == .OK && head_end < 0 {
         n := recv(s,  message.head_buffer.data
                     + head_bytes_read, xx (message.head_buffer.count - head_bytes_read), 0);
         if n <= 0 {
             log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-            ok = false;
+            reply_with = .BAD_REQUEST;
         } else {
             from := max(0, head_bytes_read - 3);
             head_bytes_read += n;
@@ -174,20 +174,15 @@ receive_head :: (s: Socket, message: *Message) -> ok: bool, head: string, head_b
             );
         }
     }
-    if ok {
+    if reply_with == .OK {
         head = to_string(message.head_buffer.data, head_end + 4);
     }
-    return ok, head, head_bytes_read;
+    return reply_with, head, head_bytes_read;
 }
-receive_request :: (s: Socket, message: *Message) -> ok: bool, reply_with: Status_Code {
-    reply_with := Status_Code.OK;
+receive_request :: (s: Socket, message: *Message) -> reply_with: Status_Code {
+    reply_with, head, head_bytes_read := receive_head(s, message);
 
-    ok, head, head_bytes_read := receive_head(s, message);
-    if !ok {
-        reply_with = .BAD_REQUEST;
-    }
-
-    if ok {
+    if reply_with == .OK {
         message.kind = .REQUEST;
 
         head_rest := trim_left(head);
@@ -212,24 +207,23 @@ receive_request :: (s: Socket, message: *Message) -> ok: bool, reply_with: Statu
 
         if version == "HTTP/1.1" {
             message.version = .ONE_ONE;
+        } else if begins_with(version, "HTTP/") {
+            log_error("Unsupported HTTP version: %", version);
+            reply_with = .HTTP_VERSION_NOT_SUPPORTED;
         } else {
             log_error("Unsupported HTTP version: %", version);
-            ok    = false;
-            if begins_with(version, "HTTP/") {
-                reply_with = .HTTP_VERSION_NOT_SUPPORTED;
-            } else {
-                reply_with = .BAD_REQUEST;
-            }
+            reply_with = .BAD_REQUEST;
         }
     }
 
-    if ok {
-        ok, reply_with = receive_body(s, message, head, head_bytes_read);
+    if reply_with == .OK {
+        reply_with = receive_body(s, message, head, head_bytes_read);
     }
-    return ok, reply_with;
+    return reply_with;
 }
 receive_response :: (s: Socket, message: *Message) -> ok: bool {
-    ok, head, head_bytes_read := receive_head(s, message);
+    reply_with, head, head_bytes_read := receive_head(s, message);
+    ok := reply_with == .OK;
 
     if ok {
         message.kind = .RESPONSE;
@@ -258,7 +252,7 @@ receive_response :: (s: Socket, message: *Message) -> ok: bool {
     }
 
     if ok {
-        ok = receive_body(s, message, head, head_bytes_read);
+        ok = receive_body(s, message, head, head_bytes_read) == .OK;
     }
     return ok;
 }
@@ -267,12 +261,12 @@ Pending_Bytes :: struct {
     start: int;
     end:   int;
 }
-receive_line :: (s: Socket, pending: *Pending_Bytes) -> ok: bool, line: string {
-    ok := true;
+receive_line :: (s: Socket, pending: *Pending_Bytes) -> reply_with: Status_Code, line: string {
+    reply_with := Status_Code.OK;
     line: string;
 
     line_end := find_index_from_left(to_string(pending.data.data + pending.start, pending.end - pending.start), "\r\n");
-    while ok && line_end < 0 {
+    while reply_with == .OK && line_end < 0 {
         unread := pending.end - pending.start;
         for 0..unread - 1  pending.data[it] = pending.data[pending.start + it];
         pending.start = 0;
@@ -280,31 +274,30 @@ receive_line :: (s: Socket, pending: *Pending_Bytes) -> ok: bool, line: string {
 
         if pending.end == pending.data.count {
             log_error("A line in the chunked body is longer than % bytes.", MAX_HEAD);
-            ok = false;
+            reply_with = .BAD_REQUEST;
         } else {
             n := recv(s, pending.data.data + pending.end, xx (pending.data.count - pending.end), 0);
             if n <= 0 {
                 log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-                ok = false;
+                reply_with = .BAD_REQUEST;
             } else {
                 pending.end += n;
                 line_end = find_index_from_left(to_string(pending.data.data, pending.end), "\r\n");
             }
         }
     }
-    if ok {
+    if reply_with == .OK {
         line = to_string(pending.data.data + pending.start, line_end);
         pending.start += line_end + 2;
     }
-    return ok, line;
+    return reply_with, line;
 }
 receive_body :: (
     s: Socket,
     message: *Message,
     head: string,
     head_bytes_read: int
-) -> ok: bool, reply_with: Status_Code {
-    ok := true;
+) -> reply_with: Status_Code {
     reply_with := Status_Code.OK;
 
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
@@ -315,12 +308,12 @@ receive_body :: (
     headers_iterator_init(*headers_iterator, message);
     while headers_iterator_next(*headers_iterator) {
         if equal_nocase(headers_iterator.name, "Content-Length") {
-            result, ok, remainder := string_to_int(headers_iterator.value, T = s64);
-            if     !ok
+            result, parsed, remainder := string_to_int(headers_iterator.value, T = s64);
+            if     !parsed
                 || remainder
                 || headers_iterator.value[0] < #char "0"
                 || headers_iterator.value[0] > #char "9" {
-                ok = false;
+                log_error("Invalid Content-Length: %", headers_iterator.value);
                 reply_with = .BAD_REQUEST;
             } else {
                 content_length = result;
@@ -331,27 +324,23 @@ receive_body :: (
                     "Only a single Transfer-Encoding of \"chunked\" is supported, got \"%\".",
                     headers_iterator.value
                 );
-                ok = false;
                 reply_with = .NOT_IMPLEMENTED;
             }
             chunked = true;
         }
     }
     if headers_iterator.malformed {
-        ok = false;
         reply_with = .BAD_REQUEST;
     }
-    if ok && chunked && content_length != -1 {
+    if reply_with == .OK && chunked && content_length != -1 {
         log_error("A message can't have both Content-Length and Transfer-Encoding.");
-        ok = false;
         reply_with = .BAD_REQUEST;
     }
-    if ok && content_length > MAX_BODY {
+    if reply_with == .OK && content_length > MAX_BODY {
         log_error(
             "Content-Length exceeeds the maximum % that's accepted for the body's length.",
             MAX_BODY
         );
-        ok = false;
         reply_with = .CONTENT_TOO_LARGE;
     }
 
@@ -359,39 +348,35 @@ receive_body :: (
     no_body := message.kind == .REQUEST && !chunked && content_length == -1;
     if message.kind == .RESPONSE && (status < 200 || status == 204 || status == 304) no_body = true;
 
-    if ok && !no_body && !message.body_buffer {
+    if reply_with == .OK && !no_body && !message.body_buffer {
         message.body_buffer = alloc(MAX_BODY);
     }
 
-    if ok && no_body {
+    if reply_with != .OK || no_body {
         message.body = "";
-    } else if ok && !chunked && content_length == -1 {
+    } else if !chunked && content_length == -1 {
         message.body.data = message.body_buffer;
         body_count := head_bytes_read - head.count;
         memcpy(message.body.data, head.data + head.count, body_count);
         closed := false;
-        while ok && !closed {
+        while reply_with == .OK && !closed {
             if body_count == MAX_BODY {
                 log_error("The body exceeds the maximum % that's accepted for the body's length.", MAX_BODY);
-                ok = false;
+                reply_with = .CONTENT_TOO_LARGE;
             } else {
                 n := recv(s, message.body.data + body_count, xx (MAX_BODY - body_count), 0);
                 if n == 0 {
                     closed = true;
                 } else if n < 0 {
                     log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-                    ok = false;
+                    reply_with = .BAD_REQUEST;
                 } else {
                     body_count += n;
                 }
             }
         }
-        if ok {
-            message.body.count = body_count;
-        } else {
-            message.body.count = 0;
-        }
-    } else if ok && chunked {
+        message.body.count = body_count;
+    } else if chunked {
         pending: Pending_Bytes;
         pending.end = head_bytes_read - head.count;
         memcpy(pending.data.data, head.data + head.count, pending.end);
@@ -399,10 +384,10 @@ receive_body :: (
         message.body.data = message.body_buffer;
         body_count  := 0;
         last_chunk  := false;
-        while ok && !last_chunk {
+        while reply_with == .OK && !last_chunk {
             size_line: string;
-            ok, size_line = receive_line(s, *pending);
-            if ok {
+            reply_with, size_line = receive_line(s, *pending);
+            if reply_with == .OK {
                 extension := find_index_from_left(size_line, #char ";");
                 if extension != -1  size_line.count = extension;
                 size_line = trim(size_line);
@@ -410,11 +395,9 @@ receive_body :: (
                 size, parsed, remainder := string_to_int(size_line, base = 16);
                 if !parsed || remainder || size_line[0] == #char "-" || size_line[0] == #char "+" {
                     log_error("Invalid chunk size: %", size_line);
-                    ok    = false;
                     reply_with = .BAD_REQUEST;
                 } else if size_line.count > 7 || body_count + size > MAX_BODY {
                     log_error("The chunked body exceeds the maximum % that's accepted for the body's length.", MAX_BODY);
-                    ok    = false;
                     reply_with = .CONTENT_TOO_LARGE;
                 } else if size == 0 {
                     last_chunk = true;
@@ -425,22 +408,22 @@ receive_body :: (
                     body_count    += from_pending;
 
                     chunk_end := body_count + size - from_pending;
-                    while ok && body_count < chunk_end {
+                    while reply_with == .OK && body_count < chunk_end {
                         n := recv(s, message.body.data + body_count, xx (chunk_end - body_count), 0);
                         if n <= 0 {
                             log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-                            ok = false;
+                            reply_with = .BAD_REQUEST;
                         } else {
                             body_count += n;
                         }
                     }
 
-                    if ok {
+                    if reply_with == .OK {
                         after_data: string;
-                        ok, after_data = receive_line(s, *pending);
-                        if ok && after_data {
+                        reply_with, after_data = receive_line(s, *pending);
+                        if reply_with == .OK && after_data {
                             log_error("Chunk data is not followed by \\r\\n.");
-                            ok = false;
+                            reply_with = .BAD_REQUEST;
                         }
                     }
                 }
@@ -448,39 +431,33 @@ receive_body :: (
         }
 
         trailers_done := false;
-        while ok && !trailers_done {
+        while reply_with == .OK && !trailers_done {
             trailer: string;
-            ok, trailer = receive_line(s, *pending);
+            reply_with, trailer = receive_line(s, *pending);
             trailers_done = !trailer;
         }
 
-        if ok {
-            message.body.count = body_count;
-        } else {
-            message.body.count = 0;
-            if reply_with == .OK  reply_with = .BAD_REQUEST;
-        }
-    } else if ok {
+        message.body.count = body_count;
+    } else {
         message.body.data  = message.body_buffer;
         message.body.count = content_length;
         // At this point, we might've already received some data of the body in the case where the
         // head is smaller than the stack buffer we allocate for it.
         memcpy(message.body.data, head.data + head.count, min(head_bytes_read - head.count, content_length));
         body_bytes_read := head_bytes_read - head.count;
-        while ok && body_bytes_read < message.body.count {
+        while reply_with == .OK && body_bytes_read < message.body.count {
             n := recv(s, message.body.data + body_bytes_read, xx (message.body.count - body_bytes_read), 0);
-            if n == -1 {
+            if n <= 0 {
                 log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
-                ok    = false;
                 reply_with = .BAD_REQUEST;
             } else {
                 body_bytes_read += n;
             }
         }
-        if !ok  message.body.count = 0;
     }
 
-    return ok, reply_with;
+    if reply_with != .OK  message.body = "";
+    return reply_with;
 }
 
 Message_Builder :: struct {

@@ -47,8 +47,8 @@ server_proc :: (thread: *Thread) -> s64 {
     request: Message;
     while true {
         client := accept((cast(*Socket) thread.data).*);
-        ok, reply_with := receive_request(client, *request);
-        if !ok {
+        reply_with := receive_request(client, *request);
+        if reply_with != .OK {
             assert(send_error(client, reply_with), "Cuold not send reply to failed reception of message.");
         } else {
             response := create_response(.OK, date = false);
