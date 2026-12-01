@@ -472,25 +472,35 @@ Message_Builder :: struct {
     body: String_Builder;
     head: String_Builder;
 }
-create_request :: (method: Request_Method, host: string, path: string) -> Message_Builder {
+create_request :: (method: Request_Method, path: string, keep_alive := true) -> Message_Builder {
     builder: Message_Builder;
     builder.kind = .REQUEST;
     init_string_builder(*builder.head);
     init_string_builder(*builder.body);
     print_to_builder(*builder.head, "% % HTTP/1.1\r\n", method, path);
 
-    write_header(*builder, "Host", host);
-    write_header(*builder, "Connection", "keep-alive");
+    if keep_alive {
+        write_header(*builder, "Connection", "keep-alive");
+    }
     return builder;
 }
-create_response :: (status_code: Status_Code) -> Message_Builder {
+create_request :: (method: Request_Method, host: string, path: string, keep_alive := true) -> Message_Builder {
+    request := create_request(method, path);
+    if keep_alive {
+        write_header(*request, "Host", host);
+    }
+    return request;
+}
+create_response :: (status_code: Status_Code, keep_alive := true) -> Message_Builder {
     builder: Message_Builder;
     builder.kind = .RESPONSE;
     init_string_builder(*builder.head);
     init_string_builder(*builder.body);
     print_to_builder(*builder.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
 
-    write_header(*builder, "Connection", "keep-alive");
+    if keep_alive {
+        write_header(*builder, "Connection", "keep-alive");
+    }
     return builder;
 }
 write_header :: (builder: *Message_Builder, name: string, value: string) {
