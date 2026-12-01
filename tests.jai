@@ -6,6 +6,26 @@
 
 BUILD_FLAGS :: "-output_path .build";
 
+#add_context suite_depth: s64;
+describe :: (name: string, body: Code) #expand {
+    for 1..context.suite_depth print("    ");
+    print("%:\n", name);
+    context.suite_depth += 1;
+    defer context.suite_depth -= 1;
+
+    #insert body;
+}
+test :: (name: string, body: Code) #expand {
+    for 1..context.suite_depth print("    ");
+    print("% ", name);
+    for 1..max(3, 100 - 4 * context.suite_depth - name.count) print(".");
+
+    #insert body;
+
+    // If the body of the test ran and got here, it means the asserts succeed.
+    // If it had failed, the program would've exited.
+    print(" \e[32mOK\e[0m\n");
+}
 server_proc :: (thread: *Thread) -> s64 {
     while true {
         client                  := accept((cast(*Socket) thread.data).*);
@@ -49,13 +69,13 @@ main :: () {
     thread_start(*server_thread);
     defer thread_deinit(*server_thread);
 
-    test :: (name: string, body: Code) #expand {
-        print(">>>> RUN  %\n", name);
-        #insert body;
-        // If the body of the test ran and got here, it means the asserts succeed.
-        // If it had failed, the program would've exited.
-        print(">>>> PASS %\n", name);
-    }
+    context.assertion_failed = (loc: Source_Code_Location, message: string) -> bool {
+        print(" \e[31mFAILED\e[0m\n");
+        for 0..context.suite_depth print("    ");
+        print("%:%: %\n", loc.fully_pathed_filename, loc.line_number, message);
+        exit(1);
+        return true;
+    };
 
     test("properly responds to an httpie request", #code {
         result, output := run_command("http", "--ignore-stdin", "-v", "GET", "http://localhost:3000",
