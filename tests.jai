@@ -79,7 +79,7 @@ main :: () {
         bind(server, "127.0.0.1", 3000);
         listen(server, SOMAXCONN);
 
-        print("Server is running on port 3000.\n");
+        log("Server is running on port 3000.\n");
 
         init(*test_logs_mutex);
         context.logger = (message: string, data: *void, info: Log_Info) {
@@ -111,44 +111,58 @@ main :: () {
             assert(output == "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!");
         });
 
-        // test("only supports HTTP/1.1", #code {
-        //     client := connect_to_server();
-        //     assert(send_all(client, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"));
-        //     response, ok := receive_response(client);
-        //     assert(ok && response.status_code == .HTTP_VERSION_NOT_SUPPORTED, "Expected 505 for HTTP/1.0, got %", response.status_code);
-        //     close_and_reset(*client);
+        request: Message_Builder;
+        response: Message;
+        defer free(*response);
+
+        test("only supports HTTP/1.1", #code {
+            client := connect_to_server();
+            append(*request.head, "GET / HTTP/1.0\r\nHost: localhost\r\n");
+            assert(send_message_builder(client, *request));
+            ok := receive_response(client, *response);
+            assert(ok && response.status_code == .HTTP_VERSION_NOT_SUPPORTED, "Expected 505 for HTTP/1.0, got %", response.status_code);
+            close_and_reset(*client);
+
+            client = connect_to_server();
+            append(*request.head, "GET / FOO/1.1\r\nHost: localhost\r\n");
+            assert(send_message_builder(client, *request));
+            ok = receive_response(client, *response);
+            assert(ok && response.status_code == .BAD_REQUEST, "Expected 400 for a version that isn't HTTP, got %", response.status_code);
+            close_and_reset(*client);
+        });
+
+        // describe("handling of the Connection header", #code {
+        //     test("closes the connection after responding to Connection: close", #code {
+        //         client := connect_to_server();
+        //         init_request(*request, .GET, "/", "localhost", keep_alive = false);
+        //         assert(send_message_builder(client, *request));
+        //         ok := receive_response(client, *response);
+        //         assert(   ok
+        //                && response.status_code == .OK, "Expected 200, got %", response.status_code);
+        //         byte: u8;
+        //         n := recv(client, *byte, 1, 0);
+        //         assert(n == 0, "Expected the server to close the connection, recv returned %", n);
+        //         close_and_reset(*client);
+        //     });
         //
-        //     client = connect_to_server();
-        //     assert(send_all(client, "GET / FOO/1.1\r\nHost: localhost\r\n\r\n"));
-        //     response, ok = receive_response(client);
-        //     assert(ok && response.status_code == .BAD_REQUEST, "Expected 400 for a version that isn't HTTP, got %", response.status_code);
-        //     close_and_reset(*client);
+        //     test("keeps the connection alive between requests", #code {
+        //         client := connect_to_server();
+        //         for 1..2 {
+        //             init_request(*request, .GET, "/", "localhost");
+        //             assert(send_message_builder(client, *request));
+        //             ok := receive_response(client, *response);
+        //             assert(ok && response.status_code == .OK, "Request % on the same connection did not get a 200, got %", it, response.status_code);
+        //         }
+        //         close_and_reset(*client);
+        //     });
         // });
 
-        // test("closes the connection after responding to Connection: close", #code {
-        //     client := connect_to_server();
-        //     assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
-        //     response, ok := receive_response(client);
-        //     assert(ok && response.status_code == .OK, "Expected 200, got %", response.status_code);
-        //     byte: u8;
-        //     n := recv(client, *byte, 1, 0);
-        //     assert(n == 0, "Expected the server to close the connection, recv returned %", n);
-        //     close_and_reset(*client);
-        // });
-        //
-        // test("keeps the connection alive between requests", #code {
-        //     client := connect_to_server();
-        //     for 1..2 {
-        //         assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
-        //         response, ok := receive_response(client);
-        //         assert(ok && response.status_code == .OK, "Request % on the same connection did not get a 200, got %", it, response.status_code);
-        //     }
-        //     close_and_reset(*client);
-        // });
-        //
         // test("responds to pipelined requests in order", #code {
         //     client := connect_to_server();
-        //     assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+        //     for 1..2 {
+        //         init_request(*request, .GET, "/", "localhost");
+        //         assert(send_message_builder(client, *request));
+        //     }
         //
         //     one_response := "HTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!";
         //     buffer:   [1024]u8;
@@ -163,39 +177,50 @@ main :: () {
         // });
         //
         // test("rejects unknown methods with 501", #code {
-        //     for request: string.["get / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GETX / HTTP/1.1\r\nHost: localhost\r\n\r\n"] {
+        //     for start_line: string.["get / HTTP/1.1\r\n", "GETX / HTTP/1.1\r\n"] {
         //         client := connect_to_server();
-        //         assert(send_all(client, request));
-        //         response, ok := receive_response(client);
-        //         assert(ok && response.status_code == .NOT_IMPLEMENTED, "Expected 501 for %, got %", request, response.status_code);
+        //         append(*request.head, start_line);
+        //         append(*request.head, "Host: localhost\r\n");
+        //         assert(send_message_builder(client, *request));
+        //         ok := receive_response(client, *response);
+        //         assert(ok && response.status_code == .NOT_IMPLEMENTED, "Expected 501 for %, got %", start_line, response.status_code);
         //         close_and_reset(*client);
         //     }
         // });
         //
         // test("rejects a request without Host with 400", #code {
         //     client := connect_to_server();
-        //     assert(send_all(client, "GET / HTTP/1.1\r\n\r\n"));
-        //     response, ok := receive_response(client);
+        //     init_request(*request, .GET, "/");
+        //     assert(send_message_builder(client, *request));
+        //     ok := receive_response(client, *response);
         //     assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
         //     close_and_reset(*client);
         // });
         //
         // test("rejects conflicting Content-Length headers with 400", #code {
         //     client := connect_to_server();
-        //     assert(send_all(client, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"));
-        //     response, ok := receive_response(client);
+        //     init_request(*request, .POST, "/", "localhost");
+        //     write_header(*request, "Content-Length", "3");
+        //     write_header(*request, "Content-Length", "4");
+        //     append(*request.body, "abcd");
+        //     assert(send_message_builder(client, *request));
+        //     ok := receive_response(client, *response);
         //     assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
         //     close_and_reset(*client);
         // });
         //
         // test("keeps serving after a client closes in the middle of a body", #code {
         //     client := connect_to_server();
-        //     assert(send_all(client, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nhello"));
+        //     init_request(*request, .POST, "/", "localhost");
+        //     write_header(*request, "Content-Length", "10");
+        //     append(*request.body, "hello");
+        //     assert(send_message_builder(client, *request));
         //     close_and_reset(*client);
         //
         //     client = connect_to_server();
-        //     assert(send_all(client, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
-        //     response, ok := receive_response(client);
+        //     init_request(*request, .GET, "/", "localhost");
+        //     assert(send_message_builder(client, *request));
+        //     ok := receive_response(client, *response);
         //     assert(ok && response.status_code == .OK, "Expected the server to still respond, got %", response.status_code);
         //     close_and_reset(*client);
         // });
