@@ -10,71 +10,71 @@ Http_Version :: enum {
     ZERO_NINE; ONE; ONE_ONE; TWO; THREE;
 }
 Http_Status_Code :: enum u16 {
-    CONTINUE                        :: 100;
-    SWITCHING_PROTOCOLS             :: 101;
-    PROCESSING                      :: 102;
-    EARLY_HINTS                     :: 103;
+    CONTINUE :: 100;
+    SWITCHING_PROTOCOLS :: 101;
+    PROCESSING :: 102;
+    EARLY_HINTS :: 103;
 
-    OK                              :: 200;
-    CREATED                         :: 201;
-    ACCEPTED                        :: 202;
-    NON_AUTHORITATIVE_INFORMATION   :: 203;
-    NO_CONTENT                      :: 204;
-    RESET_CONTENT                   :: 205;
-    PARTIAL_CONTENT                 :: 206;
-    MULTI_STATUS                    :: 207;
-    ALREADY_REPORTED                :: 208;
-    IM_USED                         :: 226;
+    OK :: 200;
+    CREATED :: 201;
+    ACCEPTED :: 202;
+    NON_AUTHORITATIVE_INFORMATION :: 203;
+    NO_CONTENT :: 204;
+    RESET_CONTENT :: 205;
+    PARTIAL_CONTENT :: 206;
+    MULTI_STATUS :: 207;
+    ALREADY_REPORTED :: 208;
+    IM_USED :: 226;
 
-    MULTIPLE_CHOICES                :: 300;
-    MOVED_PERMANENTLY               :: 301;
-    FOUND                           :: 302;
-    SEE_OTHER                       :: 303;
-    NOT_MODIFIED                    :: 304;
-    USE_PROXY                       :: 305;
-    TEMPORARY_REDIRECT              :: 307;
-    PERMANENT_REDIRECT              :: 308;
+    MULTIPLE_CHOICES :: 300;
+    MOVED_PERMANENTLY :: 301;
+    FOUND :: 302;
+    SEE_OTHER :: 303;
+    NOT_MODIFIED :: 304;
+    USE_PROXY :: 305;
+    TEMPORARY_REDIRECT :: 307;
+    PERMANENT_REDIRECT :: 308;
 
-    BAD_REQUEST                     :: 400;
-    UNAUTHORIZED                    :: 401;
-    PAYMENT_REQUIRED                :: 402;
-    FORBIDDEN                       :: 403;
-    NOT_FOUND                       :: 404;
-    METHOD_NOT_ALLOWED              :: 405;
-    NOT_ACCEPTABLE                  :: 406;
-    PROXY_AUTHENTICATION_REQUIRED   :: 407;
-    REQUEST_TIMEOUT                 :: 408;
-    CONFLICT                        :: 409;
-    GONE                            :: 410;
-    LENGTH_REQUIRED                 :: 411;
-    PRECONDITION_FAILED             :: 412;
-    CONTENT_TOO_LARGE               :: 413;
-    URI_TOO_LONG                    :: 414;
-    UNSUPPORTED_MEDIA_TYPE          :: 415;
-    RANGE_NOT_SATISFIABLE           :: 416;
-    EXPECTATION_FAILED              :: 417;
-    IM_A_TEAPOT                     :: 418;
-    MISDIRECTED_REQUEST             :: 421;
-    UNPROCESSABLE_CONTENT           :: 422;
-    LOCKED                          :: 423;
-    FAILED_DEPENDENCY               :: 424;
-    TOO_EARLY                       :: 425;
-    UPGRADE_REQUIRED                :: 426;
-    PRECONDITION_REQUIRED           :: 428;
-    TOO_MANY_REQUESTS               :: 429;
+    BAD_REQUEST :: 400;
+    UNAUTHORIZED :: 401;
+    PAYMENT_REQUIRED :: 402;
+    FORBIDDEN :: 403;
+    NOT_FOUND :: 404;
+    METHOD_NOT_ALLOWED :: 405;
+    NOT_ACCEPTABLE :: 406;
+    PROXY_AUTHENTICATION_REQUIRED :: 407;
+    REQUEST_TIMEOUT :: 408;
+    CONFLICT :: 409;
+    GONE :: 410;
+    LENGTH_REQUIRED :: 411;
+    PRECONDITION_FAILED :: 412;
+    CONTENT_TOO_LARGE :: 413;
+    URI_TOO_LONG :: 414;
+    UNSUPPORTED_MEDIA_TYPE :: 415;
+    RANGE_NOT_SATISFIABLE :: 416;
+    EXPECTATION_FAILED :: 417;
+    IM_A_TEAPOT :: 418;
+    MISDIRECTED_REQUEST :: 421;
+    UNPROCESSABLE_CONTENT :: 422;
+    LOCKED :: 423;
+    FAILED_DEPENDENCY :: 424;
+    TOO_EARLY :: 425;
+    UPGRADE_REQUIRED :: 426;
+    PRECONDITION_REQUIRED :: 428;
+    TOO_MANY_REQUESTS :: 429;
     REQUEST_HEADER_FIELDS_TOO_LARGE :: 431;
-    UNAVAILABLE_FOR_LEGAL_REASONS   :: 451;
+    UNAVAILABLE_FOR_LEGAL_REASONS :: 451;
 
-    INTERNAL_SERVER_ERROR           :: 500;
-    NOT_IMPLEMENTED                 :: 501;
-    BAD_GATEWAY                     :: 502;
-    SERVICE_UNAVAILABLE             :: 503;
-    GATEWAY_TIMEOUT                 :: 504;
-    HTTP_VERSION_NOT_SUPPORTED      :: 505;
-    VARIANT_ALSO_NEGOTIATES         :: 506;
-    INSUFFICIENT_STORAGE            :: 507;
-    LOOP_DETECTED                   :: 508;
-    NOT_EXTENDED                    :: 510;
+    INTERNAL_SERVER_ERROR :: 500;
+    NOT_IMPLEMENTED :: 501;
+    BAD_GATEWAY :: 502;
+    SERVICE_UNAVAILABLE :: 503;
+    GATEWAY_TIMEOUT :: 504;
+    HTTP_VERSION_NOT_SUPPORTED :: 505;
+    VARIANT_ALSO_NEGOTIATES :: 506;
+    INSUFFICIENT_STORAGE :: 507;
+    LOOP_DETECTED :: 508;
+    NOT_EXTENDED :: 510;
     NETWORK_AUTHENTICATION_REQUIRED :: 511;
 }
 
@@ -90,12 +90,12 @@ Http_Message :: struct {
 
     version: Http_Version;
     headers: string;
-    body:    string;
+    body: string;
 
     // request properties
     // GET / HTTP/1.1\r\n
     method: Http_Request_Method;
-    path:   string;
+    path: string;
 
     // response properties
     // HTTP/1.1 200 OK\r\n
@@ -113,17 +113,17 @@ headers_iterator_init :: (iterator: *Headers_Iterator, message: *Http_Message) {
     iterator.head_remainder = message.headers;
 }
 headers_iterator_next :: (iterator: *Headers_Iterator) -> bool {
-    found    := false;
+    found := false;
     line_end := find_index_from_left(iterator.head_remainder, "\r\n");
     if line_end > 0 {
-        line                   := slice(iterator.head_remainder, 0, line_end);
+        line := slice(iterator.head_remainder, 0, line_end);
         iterator.head_remainder = advance(iterator.head_remainder, line_end + 2);
 
         colon := find_index_from_left(line, #char ":");
         if colon <= 0 {
             iterator.malformed = true;
         } else {
-            iterator.name  = slice(line, 0, colon);
+            iterator.name = slice(line, 0, colon);
             iterator.value = trim(advance(line, colon + 1));
             found = true;
         }
@@ -136,20 +136,25 @@ headers_iterator_reset :: (iterator: *Headers_Iterator) {
 }
 receive_head :: (s: Socket, message: *Http_Message) -> success: bool, head: string, head_bytes_read: int {
     success := true;
-    head:      string;
+    head: string;
 
     // first we read the head of the message into a 16KB buffer on the stack
     head_bytes_read := 0;
-    head_end        := -1;
+    head_end := -1;
     while success && head_end < 0 {
-        n := recv(s, message.head_buffer.data + head_bytes_read, xx (message.head_buffer.count - head_bytes_read), 0);
+        n := recv(s,  message.head_buffer.data
+                    + head_bytes_read, xx (message.head_buffer.count - head_bytes_read), 0);
         if n <= 0 {
             log_error("Received a negative number from recv -- that's not good! %", get_last_socket_error());
             success = false;
         } else {
-            from    := max(0, head_bytes_read - 3);
+            from := max(0, head_bytes_read - 3);
             head_bytes_read += n;
-            head_end = find_index_from_left(to_string(message.head_buffer.data, head_bytes_read), "\r\n\r\n", from);
+            head_end = find_index_from_left(
+                to_string(message.head_buffer.data, head_bytes_read),
+                "\r\n\r\n",
+                from
+            );
         }
     }
     if success {
@@ -158,7 +163,7 @@ receive_head :: (s: Socket, message: *Http_Message) -> success: bool, head: stri
     return success, head, head_bytes_read;
 }
 receive_request :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_Status_Code {
-    message:    Http_Message;
+    message: Http_Message;
     reply_with := Http_Status_Code.OK;
 
     success, head, head_bytes_read := receive_head(s, *message);
@@ -180,13 +185,13 @@ receive_request :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_
 
         version: string;
         head_rest = trim_left(head_rest);
-        line_end   := find_index_from_left(head_rest, "\r\n");
+        line_end := find_index_from_left(head_rest, "\r\n");
         next_space := find_index_from_left(head_rest, " ");
         if next_space == -1 || next_space > line_end {
             message.path = slice(head_rest, 0, line_end);
         } else {
             message.path = slice(head_rest, 0, next_space);
-            version      = trim(slice(head_rest, next_space, line_end - next_space));
+            version = trim(slice(head_rest, next_space, line_end - next_space));
         }
 
         if version == "HTTP/1.1" {
@@ -194,7 +199,11 @@ receive_request :: (s: Socket) -> Http_Message, success: bool, reply_with: Http_
         } else {
             log_error("Unsupported HTTP version: %", version);
             success    = false;
-            reply_with = ifx begins_with(version, "HTTP/") then .HTTP_VERSION_NOT_SUPPORTED else .BAD_REQUEST;
+            if begins_with(version, "HTTP/") {
+                reply_with = .HTTP_VERSION_NOT_SUPPORTED;
+            } else {
+                reply_with = .BAD_REQUEST;
+            }
         }
     }
 
@@ -246,14 +255,14 @@ Pending_Bytes :: struct {
 }
 receive_line :: (s: Socket, pending: *Pending_Bytes) -> success: bool, line: string {
     success := true;
-    line:      string;
+    line: string;
 
     line_end := find_index_from_left(to_string(pending.data.data + pending.start, pending.end - pending.start), "\r\n");
     while success && line_end < 0 {
         unread := pending.end - pending.start;
         for 0..unread - 1  pending.data[it] = pending.data[pending.start + it];
         pending.start = 0;
-        pending.end   = unread;
+        pending.end = unread;
 
         if pending.end == pending.data.count {
             log_error("A line in the chunked body is longer than % bytes.", MAX_HEAD);
@@ -275,58 +284,72 @@ receive_line :: (s: Socket, pending: *Pending_Bytes) -> success: bool, line: str
     }
     return success, line;
 }
-receive_body :: (s: Socket, message: *Http_Message, head: string, head_bytes_read: int) -> success: bool, reply_with: Http_Status_Code {
-    success    := true;
+receive_body :: (
+    s: Socket,
+    message: *Http_Message,
+    head: string,
+    head_bytes_read: int
+) -> success: bool, reply_with: Http_Status_Code {
+    success := true;
     reply_with := Http_Status_Code.OK;
 
     message.headers = advance(head, find_index_from_left(head, "\r\n") + 2);
 
-    content_length:   s64  = -1;
-    chunked:          bool = false;
+    content_length: s64 = -1;
+    chunked: bool = false;
     headers_iterator: Headers_Iterator;
     headers_iterator_init(*headers_iterator, message);
     while headers_iterator_next(*headers_iterator) {
         if equal_nocase(headers_iterator.name, "Content-Length") {
             result, ok, remainder := string_to_int(headers_iterator.value, T = s64);
-            if !ok || remainder || headers_iterator.value[0] < #char "0" || headers_iterator.value[0] > #char "9" {
-                success    = false;
+            if     !ok
+                || remainder
+                || headers_iterator.value[0] < #char "0"
+                || headers_iterator.value[0] > #char "9" {
+                success = false;
                 reply_with = .BAD_REQUEST;
             } else {
                 content_length = result;
             }
         } else if equal_nocase(headers_iterator.name, "Transfer-Encoding") {
             if chunked || !equal_nocase(headers_iterator.value, "chunked") {
-                log_error("Only a single Transfer-Encoding of \"chunked\" is supported, got \"%\".", headers_iterator.value);
-                success    = false;
+                log_error(
+                    "Only a single Transfer-Encoding of \"chunked\" is supported, got \"%\".",
+                    headers_iterator.value
+                );
+                success = false;
                 reply_with = .NOT_IMPLEMENTED;
             }
             chunked = true;
         }
     }
     if headers_iterator.malformed {
-        success    = false;
+        success = false;
         reply_with = .BAD_REQUEST;
     }
     if success && chunked && content_length != -1 {
         log_error("A message can't have both Content-Length and Transfer-Encoding.");
-        success    = false;
+        success = false;
         reply_with = .BAD_REQUEST;
     }
     if success && content_length > MAX_BODY {
-        log_error("Content-Length exceeeds the maximum % that's accepted for the body's length.", MAX_BODY);
-        success    = false;
+        log_error(
+            "Content-Length exceeeds the maximum % that's accepted for the body's length.",
+            MAX_BODY
+        );
+        success = false;
         reply_with = .CONTENT_TOO_LARGE;
     }
 
-    status  := cast(u16) message.status_code;
+    status := cast(u16) message.status_code;
     no_body := message.kind == .REQUEST && !chunked && content_length == -1;
-    if message.kind == .RESPONSE && (status < 200 || status == 204 || status == 304)  no_body = true;
+    if message.kind == .RESPONSE && (status < 200 || status == 204 || status == 304) no_body = true;
 
     if success && no_body {
         message.body = "";
     } else if success && !chunked && content_length == -1 {
         message.body = alloc_string(MAX_BODY);
-        body_count  := head_bytes_read - head.count;
+        body_count := head_bytes_read - head.count;
         memcpy(message.body.data, head.data + head.count, body_count);
         closed := false;
         while success && !closed {
@@ -510,4 +533,40 @@ send_error :: (s: Socket, status_code: Http_Status_Code) -> bool {
     init_message_as_response(*message, status_code);
     write_message_header(*message, "Content-Length", "0");
     return send_message(s, *message);
+}
+
+HTTP_PORT :: 80;
+HTTPS_PORT :: 440;
+fetch :: (url: string) -> Http_Message {
+    rest := url;
+    if begins_with(rest, "https://") {
+        log_error("https is not supported yet: %", url);
+        return .{}, false;
+    }
+    if !begins_with(rest, "http://") {
+        log_error("Expected the url to start with http://, got %", url);
+        return .{}, false;
+    }
+    advance(*rest, "http://".count);
+
+    host_name := rest;
+    path := "/";
+    slash := find_index_from_left(rest, #char "/");
+    if slash != -1 {
+        host_name = slice(rest, 0, slash);
+        path = slice(rest, slash, rest.count - slash);
+    }
+
+    s := socket(AF_INET, .STREAM, .TCP);
+    address: sockaddr_in;
+    address.sin_family = AF_INET;
+    address.sin_addr.S_un.S_addr = htonl(0x7f000001);
+    address.sin_port = htons(HTTP_PORT);
+    assert(
+        connect(s, cast(*sockaddr) *address, size_of(sockaddr_in)) == 0,
+        "Could not connect to the server: %",
+        get_last_socket_error()
+    );
+    timeout_ms: u32 = 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, cast(*u8) *timeout_ms, size_of(u32));
 }
