@@ -493,6 +493,37 @@ reset :: (builder: *Message_Builder) {
     reset(*builder.head);
     reset(*builder.body);
 }
+init_request :: (
+    request: *Message_Builder,
+    method: Request_Method,
+    path: string,
+    keep_alive := true,
+    user_agent := "dummy"
+) {
+    request.kind = .REQUEST;
+    init_string_builder(*request.head);
+    init_string_builder(*request.body);
+    print_to_builder(*request.head, "% % HTTP/1.1\r\n", method, path);
+
+    // Keep alive is HTTP/1.1's default
+    if !keep_alive {
+        write_header(request, "Connection", "close");
+    }
+    if user_agent {
+        write_header(request, "User-Agent", user_agent);
+    }
+}
+init_request :: (
+    request: *Message_Builder,
+    method: Request_Method,
+    path: string,
+    host: string,
+    keep_alive := true,
+    user_agent := "dummy",
+) {
+    init_request(request, method, path, keep_alive, user_agent);
+    write_header(request, "Host", host);
+}
 create_request :: (
     method: Request_Method,
     path: string,
@@ -500,18 +531,7 @@ create_request :: (
     user_agent := "dummy"
 ) -> Message_Builder {
     builder: Message_Builder;
-    builder.kind = .REQUEST;
-    init_string_builder(*builder.head);
-    init_string_builder(*builder.body);
-    print_to_builder(*builder.head, "% % HTTP/1.1\r\n", method, path);
-
-    // Keep alive is HTTP/1.1's default
-    if !keep_alive {
-        write_header(*builder, "Connection", "close");
-    }
-    if user_agent {
-        write_header(*builder, "User-Agent", user_agent);
-    }
+    init_request(*builder, method, path, keep_alive, user_agent);
     return builder;
 }
 create_request :: (
@@ -521,9 +541,9 @@ create_request :: (
     keep_alive := true,
     user_agent := "dummy",
 ) -> Message_Builder {
-    request := create_request(method, path, keep_alive, user_agent);
-    write_header(*request, "Host", host);
-    return request;
+    builder: Message_Builder;
+    init_request(*builder, method, path, host, keep_alive, user_agent);
+    return builder;
 }
 // HTTP IMF-fixdate format. See
 // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Date
@@ -543,20 +563,28 @@ utc_date_in_fixdate :: () -> string {
         two_digits(ct.hour), two_digits(ct.minute), two_digits(ct.second)
     );
 }
-create_response :: (status_code: Status_Code, keep_alive := true, date := true) -> Message_Builder {
-    builder: Message_Builder;
-    builder.kind = .RESPONSE;
-    init_string_builder(*builder.head);
-    init_string_builder(*builder.body);
-    print_to_builder(*builder.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
+init_response :: (
+    response: *Message_Builder,
+    status_code: Status_Code,
+    keep_alive := true,
+    date := true
+) {
+    response.kind = .RESPONSE;
+    init_string_builder(*response.head);
+    init_string_builder(*response.body);
+    print_to_builder(*response.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
 
     // Keep alive is HTTP/1.1's default
     if !keep_alive {
-        write_header(*builder, "Connection", "close");
+        write_header(response, "Connection", "close");
     }
     if date {
-        write_header(*builder, "Date", utc_date_in_fixdate());
+        write_header(response, "Date", utc_date_in_fixdate());
     }
+}
+create_response :: (status_code: Status_Code, keep_alive := true, date := true) -> Message_Builder {
+    builder: Message_Builder;
+    init_response(*builder, status_code, keep_alive, date);
     return builder;
 }
 write_header :: (builder: *Message_Builder, name: string, value: string) {
