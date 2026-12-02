@@ -196,18 +196,18 @@ main :: () {
         //     close_and_reset(*client);
         // });
         //
-        // test("rejects unknown methods with 501", #code {
-        //     for start_line: string.["get / HTTP/1.1\r\n", "GETX / HTTP/1.1\r\n"] {
-        //         client := connect_to_server();
-        //         append(*request.head, start_line);
-        //         append(*request.head, "Host: localhost\r\n");
-        //         assert(send_message_builder(client, *request));
-        //         ok := receive_response(client, *response);
-        //         assert(ok && response.status_code == .NOT_IMPLEMENTED, "Expected 501 for %, got %", start_line, response.status_code);
-        //         close_and_reset(*client);
-        //     }
-        // });
-        //
+        test("rejects unknown methods with 501", #code {
+            for start_line: string.["get / HTTP/1.1\r\n", "GETX / HTTP/1.1\r\n"] {
+                client := connect_to_server();
+                append(*request.head, start_line);
+                append(*request.head, "Host: localhost\r\n");
+                assert(send_message_builder(client, *request));
+                ok := receive_response(client, *response);
+                assert(ok && response.status_code == .NOT_IMPLEMENTED, "Expected 501 for %, got %", start_line, response.status_code);
+                close_and_reset(*client);
+            }
+        });
+
         test("rejects a request without Host with 400", #code {
             client := connect_to_server();
             init_request(*request, .GET, "/");

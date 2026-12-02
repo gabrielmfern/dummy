@@ -190,17 +190,9 @@ receive_request :: (s: Socket, message: *Message) -> reply_with: Status_Code {
 
     message.kind = .REQUEST;
 
-    head_rest := trim_left(head);
-    request_method_type_info := cast(*Type_Info_Enum) type_info(Request_Method);
-    for method_name: request_method_type_info.names {
-        if begins_with_nocase(head_rest, method_name) {
-            message.method = cast(Request_Method)it_index;
-            advance(*head_rest, method_name.count);
-        }
-    }
-
-    _, start_line := split_from_left(trim_left(head_rest), "\r\n");
-    _, path, version := split_from_left(start_line, #char " ");
+    _, start_line := split_from_left(trim_left(head), "\r\n");
+    _, method, target := split_from_left(start_line, #char " ");
+    _, path, version := split_from_left(target, #char " ");
     message.path = path;
     version = trim(version);
     if version != "HTTP/1.1" && begins_with(version, "HTTP/") {
@@ -210,6 +202,18 @@ receive_request :: (s: Socket, message: *Message) -> reply_with: Status_Code {
         fail(*reply_with, .BAD_REQUEST, "Unsupported HTTP version: %", version);
     }
     message.version = .ONE_ONE;
+
+    known_method := false;
+    request_method_type_info := cast(*Type_Info_Enum) type_info(Request_Method);
+    for method_name: request_method_type_info.names {
+        if method == method_name {
+            message.method = cast(Request_Method)it_index;
+            known_method = true;
+        }
+    }
+    if !known_method {
+        fail(*reply_with, .NOT_IMPLEMENTED, "Unknown request method: %", method);
+    }
 
     if reply_with == .OK {
         reply_with = receive_body(s, message, head, head_bytes_read);
