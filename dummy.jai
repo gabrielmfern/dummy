@@ -315,6 +315,9 @@ receive_body :: (
                 || headers_iterator.value[0] > #char "9" {
                 fail(*reply_with, .BAD_REQUEST, "Invalid Content-Length: %", headers_iterator.value);
             }
+            if content_length != -1 && content_length != result {
+                fail(*reply_with, .BAD_REQUEST, "Conflicting Content-Length headers: % and %", content_length, result);
+            }
             content_length = result;
         } else if equal_nocase(headers_iterator.name, "Transfer-Encoding") {
             if chunked || !equal_nocase(headers_iterator.value, "chunked") {

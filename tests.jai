@@ -217,17 +217,17 @@ main :: () {
         //     close_and_reset(*client);
         // });
         //
-        // test("rejects conflicting Content-Length headers with 400", #code {
-        //     client := connect_to_server();
-        //     init_request(*request, .POST, "/", "localhost");
-        //     write_header(*request, "Content-Length", "3");
-        //     write_header(*request, "Content-Length", "4");
-        //     append(*request.body, "abcd");
-        //     assert(send_message_builder(client, *request));
-        //     ok := receive_response(client, *response);
-        //     assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
-        //     close_and_reset(*client);
-        // });
+        test("rejects conflicting Content-Length headers with 400", #code {
+            client := connect_to_server();
+            init_request(*request, .POST, "/", "localhost");
+            write_header(*request, "Content-Length", "3");
+            write_header(*request, "Content-Length", "4");
+            append(*request.body, "abcd");
+            assert(send_message_builder(client, *request));
+            ok := receive_response(client, *response);
+            assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
+            close_and_reset(*client);
+        });
     });
 
     describe("httpbin.org requests", #code {
