@@ -169,7 +169,9 @@ receive_head :: (s: Socket, message: *Message) -> reply_with: Status_Code, head:
     while reply_with == .OK && head_end < 0 {
         n := recv(s,  message.head_buffer.data
                     + head_bytes_read, xx (message.head_buffer.count - head_bytes_read), 0);
-        if n <= 0 {
+        if n == 0 && head_bytes_read == 0 {
+            reply_with = .BAD_REQUEST;
+        } else if n <= 0 {
             fail(*reply_with, .BAD_REQUEST, "Received a negative number from recv -- that's not good! %", get_last_socket_error());
         }
         from := max(0, head_bytes_read - 3);
@@ -520,11 +522,16 @@ write_header :: (builder: *Message_Builder, name: string, value: string) {
     print_to_builder(*builder.head, "%: %\r\n", name, value);
 }
 #scope_file
+#if OS == .LINUX {
+    SEND_FLAGS :: MSG.NOSIGNAL;
+} else {
+    SEND_FLAGS :: cast(MSG) 0;
+}
 send_all :: (s: Socket, message: string) -> bool {
     ok := true;
     sent := 0;
     while ok && sent < message.count {
-        n := send(s, message.data + sent, xx (message.count - sent), 0);
+        n := send(s, message.data + sent, xx (message.count - sent), SEND_FLAGS);
         if n == -1 {
             ok = false;
         } else {
