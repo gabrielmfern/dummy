@@ -47,12 +47,9 @@ server_proc :: (thread: *Thread) -> s64 {
     request: Message;
     while true {
         client := accept((cast(*Socket) thread.data).*);
-        reply_with := receive_request(client, *request);
-        if reply_with != .OK {
-            assert(send_error(client, reply_with), "Cuold not send reply to failed reception of message.");
-        } else {
-            response := create_response(.OK, date = false);
-            append(*response.body,  "hey, dude!!! this was sent over the worst protocol ever!!");
+        while next_request(client, *request) {
+            response := create_response(.OK, close = !request.keep_alive);
+            append(*response.body, "hey, dude!!! this was sent over the worst protocol ever!!");
             assert(send_message_builder(client, *response), "Could not send response.");
         }
     }
@@ -108,7 +105,12 @@ main :: () {
                 capture_and_return_output = true);
             log("%", output);
             assert(result.exit_code == 0, "httpie request succeeded");
-            assert(output == "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!");
+            BEFORE_DATE :: "GET / HTTP/1.1\r\nAccept-Encoding: gzip, deflate, zstd\r\nAccept: */*\r\nConnection: keep-alive\r\nUser-Agent: HTTPie/3.2.2\r\nHost: localhost:3000\r\n\r\n\n\nHTTP/1.1 200 OK\r\nDate: ";
+            DATE        :: "Sun, 06 Nov 1994 08:49:37";
+            AFTER_DATE  :: " GMT\r\nContent-Length: 57\r\n\r\nhey, dude!!! this was sent over the worst protocol ever!!";
+            assert(   output.count == BEFORE_DATE.count + DATE.count + AFTER_DATE.count
+                   && begins_with(output, BEFORE_DATE)
+                   && ends_with(output, AFTER_DATE));
         });
 
         request: Message_Builder;
@@ -134,11 +136,12 @@ main :: () {
         describe("connection lifecycle", #code {
             test("closes the connection after responding to Connection: close", #code {
                 client := connect_to_server();
-                init_request(*request, .GET, "/", "localhost", keep_alive = false);
+                init_request(*request, .GET, "/", "localhost", close = true);
                 assert(send_message_builder(client, *request));
                 ok := receive_response(client, *response);
                 assert(   ok
                        && response.status_code == .OK, "Expected 200, got %", response.status_code);
+                assert(!response.keep_alive, "Expected the response to have Connection: close");
                 byte: u8;
                 n := recv(client, *byte, 1, 0);
                 assert(n == 0, "Expected the server to close the connection, recv returned %", n);

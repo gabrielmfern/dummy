@@ -91,6 +91,7 @@ Message :: struct {
 
     version: Version;
     headers: string;
+    keep_alive := true;
     body: string;
     body_buffer: *u8;
 
@@ -158,6 +159,7 @@ receive_head :: (s: Socket, message: *Message) -> reply_with: Status_Code, head:
     message.kind = .UNINITIALIZED;
     message.version = xx 0;
     message.headers = "";
+    message.keep_alive = true;
     message.body = "";
     message.method = xx 0;
     message.path = "";
@@ -213,6 +215,28 @@ receive_request :: (s: Socket, message: *Message) -> reply_with: Status_Code {
         reply_with = receive_body(s, message, head, head_bytes_read);
     }
     return reply_with;
+}
+// Handles the error responses that could be required, the keeping alive and the closing of the
+// given socket. Meant to be used in a loop. This is a server-building primitive.
+next_request :: (client: Socket, request: *Message) -> bool {
+    has_request := request.keep_alive;
+    if has_request {
+        reply_with := receive_request(client, request);
+        if reply_with != .OK {
+            response := create_response(reply_with, close = true);
+            send_message_builder(client, *response);
+            has_request = false;
+        }
+    }
+    // This might run in the next iteration, where request.keep_alive == false, which means that
+    // another request would not be received at all, and this just closes and doesn't maintain the
+    // request going.
+    if !has_request {
+        request.keep_alive = true;
+        close_and_reset(*client);
+    }
+
+    return has_request;
 }
 receive_response :: (s: Socket, message: *Message) -> ok: bool {
     reply_with, head, head_bytes_read := receive_head(s, message);
@@ -301,6 +325,9 @@ receive_body :: (
                 );
             }
             chunked = true;
+        } else if  equal_nocase(headers_iterator.name, "Connection")
+                && equal_nocase(headers_iterator.value, "close") {
+            message.keep_alive = false;
         }
     }
     if headers_iterator.malformed {
@@ -428,7 +455,7 @@ init_request :: (
     request: *Message_Builder,
     method: Request_Method,
     path: string,
-    keep_alive := true,
+    close := false,
     user_agent := "dummy"
 ) {
     request.kind = .REQUEST;
@@ -436,8 +463,8 @@ init_request :: (
     init_string_builder(*request.body);
     print_to_builder(*request.head, "% % HTTP/1.1\r\n", method, path);
 
-    // Keep alive is HTTP/1.1's default
-    if !keep_alive {
+    if close {
+        // Connection: keep-alive is HTTP/1.1's default
         write_header(request, "Connection", "close");
     }
     if user_agent {
@@ -449,31 +476,31 @@ init_request :: (
     method: Request_Method,
     path: string,
     host: string,
-    keep_alive := true,
+    close := false,
     user_agent := "dummy",
 ) {
-    init_request(request, method, path, keep_alive, user_agent);
+    init_request(request, method, path, close, user_agent);
     write_header(request, "Host", host);
 }
 create_request :: (
     method: Request_Method,
     path: string,
-    keep_alive := true,
+    close := false,
     user_agent := "dummy"
 ) -> Message_Builder {
     builder: Message_Builder;
-    init_request(*builder, method, path, keep_alive, user_agent);
+    init_request(*builder, method, path, close, user_agent);
     return builder;
 }
 create_request :: (
     method: Request_Method,
     path: string,
     host: string,
-    keep_alive := true,
+    close := false,
     user_agent := "dummy",
 ) -> Message_Builder {
     builder: Message_Builder;
-    init_request(*builder, method, path, host, keep_alive, user_agent);
+    init_request(*builder, method, path, host, close, user_agent);
     return builder;
 }
 // HTTP IMF-fixdate format. See
@@ -497,7 +524,7 @@ utc_date_in_fixdate :: () -> string {
 init_response :: (
     response: *Message_Builder,
     status_code: Status_Code,
-    keep_alive := true,
+    close := false,
     date := true
 ) {
     response.kind = .RESPONSE;
@@ -505,17 +532,17 @@ init_response :: (
     init_string_builder(*response.body);
     print_to_builder(*response.head, "HTTP/1.1 % %\r\n", cast(u16) status_code, status_code);
 
-    // Keep alive is HTTP/1.1's default
-    if !keep_alive {
+    if close {
+        // Connection: keep-alive is HTTP/1.1's default
         write_header(response, "Connection", "close");
     }
     if date {
         write_header(response, "Date", utc_date_in_fixdate());
     }
 }
-create_response :: (status_code: Status_Code, keep_alive := true, date := true) -> Message_Builder {
+create_response :: (status_code: Status_Code, close := false, date := true) -> Message_Builder {
     builder: Message_Builder;
-    init_response(*builder, status_code, keep_alive, date);
+    init_response(*builder, status_code, close, date);
     return builder;
 }
 write_header :: (builder: *Message_Builder, name: string, value: string) {
