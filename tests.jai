@@ -131,31 +131,47 @@ main :: () {
             close_and_reset(*client);
         });
 
-        // describe("handling of the Connection header", #code {
-        //     test("closes the connection after responding to Connection: close", #code {
-        //         client := connect_to_server();
-        //         init_request(*request, .GET, "/", "localhost", keep_alive = false);
-        //         assert(send_message_builder(client, *request));
-        //         ok := receive_response(client, *response);
-        //         assert(   ok
-        //                && response.status_code == .OK, "Expected 200, got %", response.status_code);
-        //         byte: u8;
-        //         n := recv(client, *byte, 1, 0);
-        //         assert(n == 0, "Expected the server to close the connection, recv returned %", n);
-        //         close_and_reset(*client);
-        //     });
-        //
-        //     test("keeps the connection alive between requests", #code {
-        //         client := connect_to_server();
-        //         for 1..2 {
-        //             init_request(*request, .GET, "/", "localhost");
-        //             assert(send_message_builder(client, *request));
-        //             ok := receive_response(client, *response);
-        //             assert(ok && response.status_code == .OK, "Request % on the same connection did not get a 200, got %", it, response.status_code);
-        //         }
-        //         close_and_reset(*client);
-        //     });
-        // });
+        describe("connection lifecycle", #code {
+            test("closes the connection after responding to Connection: close", #code {
+                client := connect_to_server();
+                init_request(*request, .GET, "/", "localhost", keep_alive = false);
+                assert(send_message_builder(client, *request));
+                ok := receive_response(client, *response);
+                assert(   ok
+                       && response.status_code == .OK, "Expected 200, got %", response.status_code);
+                byte: u8;
+                n := recv(client, *byte, 1, 0);
+                assert(n == 0, "Expected the server to close the connection, recv returned %", n);
+                close_and_reset(*client);
+            });
+
+            test("keeps the connection alive between requests", #code {
+                client := connect_to_server();
+                for 1..2 {
+                    init_request(*request, .GET, "/", "localhost");
+                    assert(send_message_builder(client, *request));
+                    ok := receive_response(client, *response);
+                    assert(ok && response.status_code == .OK, "Request % on the same connection did not get a 200, got %", it, response.status_code);
+                }
+                close_and_reset(*client);
+            });
+
+            test("keeps serving after a client closes in the middle of a body", #code {
+                client := connect_to_server();
+                init_request(*request, .POST, "/", "localhost");
+                write_header(*request, "Content-Length", "10");
+                append(*request.body, "hello");
+                assert(send_message_builder(client, *request));
+                close_and_reset(*client);
+
+                client = connect_to_server();
+                init_request(*request, .GET, "/", "localhost");
+                assert(send_message_builder(client, *request));
+                ok := receive_response(client, *response);
+                assert(ok && response.status_code == .OK, "Expected the server to still respond, got %", response.status_code);
+                close_and_reset(*client);
+            });
+        });
 
         // test("responds to pipelined requests in order", #code {
         //     client := connect_to_server();
@@ -206,22 +222,6 @@ main :: () {
         //     assert(send_message_builder(client, *request));
         //     ok := receive_response(client, *response);
         //     assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
-        //     close_and_reset(*client);
-        // });
-        //
-        // test("keeps serving after a client closes in the middle of a body", #code {
-        //     client := connect_to_server();
-        //     init_request(*request, .POST, "/", "localhost");
-        //     write_header(*request, "Content-Length", "10");
-        //     append(*request.body, "hello");
-        //     assert(send_message_builder(client, *request));
-        //     close_and_reset(*client);
-        //
-        //     client = connect_to_server();
-        //     init_request(*request, .GET, "/", "localhost");
-        //     assert(send_message_builder(client, *request));
-        //     ok := receive_response(client, *response);
-        //     assert(ok && response.status_code == .OK, "Expected the server to still respond, got %", response.status_code);
         //     close_and_reset(*client);
         // });
     });
