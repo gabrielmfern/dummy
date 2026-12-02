@@ -143,12 +143,14 @@ headers_iterator_reset :: (iterator: *Headers_Iterator) {
     iterator.head_remainder = iterator.message.headers;
     iterator.malformed      = false;
 }
+#scope_file
 fail :: (reply_with: *Status_Code, status: Status_Code, format: string, args: ..Any) {
     if reply_with.* == .OK {
         log_error(format, ..args);
         reply_with.* = status;
     }
 }
+#scope_export
 receive_head :: (s: Socket, message: *Message) -> reply_with: Status_Code, head: string, head_bytes_read: int {
     reply_with := Status_Code.OK;
     head: string;
