@@ -325,9 +325,15 @@ receive_body :: (
                 );
             }
             chunked = true;
-        } else if  equal_nocase(headers_iterator.name, "Connection")
-                && equal_nocase(headers_iterator.value, "close") {
-            message.keep_alive = false;
+        } else if equal_nocase(headers_iterator.name, "Connection") {
+            options := headers_iterator.value;
+            while options {
+                _, option, rest := split_from_left(options, #char ",");
+                if equal_nocase(trim(option), "close") {
+                    message.keep_alive = false;
+                }
+                options = rest;
+            }
         }
     }
     if headers_iterator.malformed {

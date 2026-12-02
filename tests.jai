@@ -136,7 +136,8 @@ main :: () {
         describe("connection lifecycle", #code {
             test("closes the connection after responding to Connection: close", #code {
                 client := connect_to_server();
-                init_request(*request, .GET, "/", "localhost", close = true);
+                init_request(*request, .GET, "/", "localhost");
+                write_header(*request, "Connection", "keep-alive, Close");
                 assert(send_message_builder(client, *request));
                 ok := receive_response(client, *response);
                 assert(   ok
