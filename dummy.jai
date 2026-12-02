@@ -304,6 +304,7 @@ receive_body :: (
 
     content_length: s64 = -1;
     chunked: bool = false;
+    host_count := 0;
     headers_iterator: Headers_Iterator;
     headers_iterator_init(*headers_iterator, message);
     while headers_iterator_next(*headers_iterator) {
@@ -337,10 +338,15 @@ receive_body :: (
                 }
                 options = rest;
             }
+        } else if equal_nocase(headers_iterator.name, "Host") {
+            host_count += 1;
         }
     }
     if headers_iterator.malformed {
         fail(*reply_with, .BAD_REQUEST, "Malformed header line.");
+    }
+    if message.kind == .REQUEST && host_count != 1 {
+        fail(*reply_with, .BAD_REQUEST, "A request needs exactly one Host header, got %.", host_count);
     }
     if chunked && content_length != -1 {
         fail(*reply_with, .BAD_REQUEST, "A message can't have both Content-Length and Transfer-Encoding.");

@@ -208,15 +208,15 @@ main :: () {
         //     }
         // });
         //
-        // test("rejects a request without Host with 400", #code {
-        //     client := connect_to_server();
-        //     init_request(*request, .GET, "/");
-        //     assert(send_message_builder(client, *request));
-        //     ok := receive_response(client, *response);
-        //     assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
-        //     close_and_reset(*client);
-        // });
-        //
+        test("rejects a request without Host with 400", #code {
+            client := connect_to_server();
+            init_request(*request, .GET, "/");
+            assert(send_message_builder(client, *request));
+            ok := receive_response(client, *response);
+            assert(ok && response.status_code == .BAD_REQUEST, "Expected 400, got %", response.status_code);
+            close_and_reset(*client);
+        });
+
         test("rejects conflicting Content-Length headers with 400", #code {
             client := connect_to_server();
             init_request(*request, .POST, "/", "localhost");
