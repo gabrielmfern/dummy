@@ -76,8 +76,6 @@ main :: () {
         bind(server, "127.0.0.1", 3000);
         listen(server, SOMAXCONN);
 
-        log("Server is running on port 3000.\n");
-
         init(*test_logs_mutex);
         context.logger = (message: string, data: *void, info: Log_Info) {
             lock(*test_logs_mutex);
