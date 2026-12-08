@@ -1,9 +1,9 @@
-- Support receive multiple requests in sequence;
+- Support receiving multiple requests in sequence in the same connection;
 - Natively support https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html;
     - Also, perhaps natively have some way to easily deploy to Vercel?
 - Implement the immediate mode HTML API;
 - Implement the immediate mode JSON API;
-- Multithread handling requests in the server;
+- Support Multithreading to handle multiple requests at once in the server;
 - Implement TLS 1.3:
     - https://tls13.xargs.org/
     - https://monocypher.org/
